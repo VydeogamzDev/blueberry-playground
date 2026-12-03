@@ -43,7 +43,12 @@ export const WORLD = {
 
 /** Default camera zoom in CSS pixels per meter (2 screen px per sprite px). */
 export const DEFAULT_ZOOM = 64;
-export const MIN_ZOOM = 8;
+/**
+ * The furthest out the view goes (px a metre): a 1920 px screen takes in nearly 2 km, a
+ * whole airfield or a battle (it was 8, 240 m across). The ground is built 2.5 km either
+ * side of the camera and things are put away 2 km from it, so all of that is there to see.
+ */
+export const MIN_ZOOM = 1;
 export const MAX_ZOOM = 320;
 
 /** Collision group bits. */

@@ -200,13 +200,17 @@ export class StunGun extends Firearm {
   protected serializeExtra(): Record<string, unknown> {
     // (always something: a guest's copy learns from the change that it's charged)
     const x: Record<string, unknown> = { ...super.serializeExtra() };
-    if (this.charge > 0) x.charging = true;
+    // charging: the seconds still to go (to a tenth, rounded up, so the copy isn't sent anew
+    // every step), or a load starts a half-charged gun over
+    if (this.charge > 0) x.charging = Math.ceil(this.charge * 10) / 10;
     return x;
   }
 
   protected restoreExtra(x: Record<string, unknown>): void {
     super.restoreExtra(x);
-    this.charge = x.charging === true ? clamp(this.chargeTime, 0, 5) : 0;
+    const full = clamp(this.chargeTime, 0, 5);
+    // (true: a save from before the time left was kept)
+    this.charge = typeof x.charging === 'number' && Number.isFinite(x.charging) ? clamp(x.charging, 0, full) : x.charging === true ? full : 0;
     this.show();
   }
 }

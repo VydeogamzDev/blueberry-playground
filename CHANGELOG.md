@@ -4,6 +4,55 @@ Versions are 0.MINOR.PATCH until 1.0: a new MINOR for a release with new things 
 that only fixes. The version is `package.json`'s; the main menu shows it, and the builds copied to Downloads
 carry it in their names (`Blueberry Playground 0.2.0.html`, `Blueberry Playground 0.2.0.exe`).
 
+## 0.5.2 — 2026-12-03
+
+Fixes and polish after 0.5.1: things break the way what they're made of breaks, the camera zooms out much
+further, more things can be resized, a phone has buttons for flying, and several causes of crashes in big
+builds are gone.
+
+### Changed
+
+- **Things break by what they're made of,** not into the same angular shards whatever they are:
+  - Steel and sheet metal bend: a blow that breaks a steel beam, plate or box leaves it one buckled piece,
+    dented in where it was hit. Broken again, or caught in a blast, cut, lasered or eaten by acid, it tears
+    into a few ragged pieces. Hard knocks that don't break it leave dents in place.
+  - Wood splits along its grain into long splinters.
+  - Stone, brick and concrete break into rough lumps of different sizes, and crumble to grit and dust
+    along the cracks.
+  - Glass still shatters into straight-edged shards.
+- **The camera zooms out eight times further** (down to 1 pixel a metre: nearly 2 km across a screen), on
+  every map.
+- **More things can be resized** with the size handles: chairs, tables, tyres, balls, the buoyancy tube,
+  armour plate, ramps, the rocket pad, fins, wings, heat shields and both fuel tanks. Their weight and
+  strength go by their size, a fuel tank holds as much as its size allows, and a tyre or ball stays round.
+- **A phone or tablet has buttons for flying:** Guns (held), Gear, Flaps, Missile, Rocket, Bomb, Flare,
+  Auto and Reload appear over the drive buttons for whatever the selected aircraft has. The flight readout
+  sits under the toolbar on a narrow screen and no longer covers them.
+
+### Fixed
+
+- **Crashes in big builds** (reported on the one-file page on a Mac; the exact crash isn't reproduced yet,
+  so these are the causes found, not a promise):
+  - The game now knows the physics engine has broken down by Safari's and Firefox's words for it, not only
+    Chrome's, and stops with the "carry on" dialog instead of freezing.
+  - An error that repeats every frame for a second stops the game the same way.
+  - Losing the graphics (the browser taking the WebGL context away, as it does when memory runs short)
+    stops the game with that dialog instead of leaving a black picture.
+  - "Carry on" with a scene too big for the browser's storage saves the scene as a file instead of failing.
+  - Pictures made for broken pieces and resized things reuse the room freed in the texture sheets: making
+    and removing many no longer keeps adding sheets.
+  - Working out which welded parts move together is no longer slow in builds of thousands of welds.
+- Holding a pitch no longer ends in a nose-dive when the aircraft slows down.
+- A missile and a bomb let go together no longer meet under the aircraft and blow it up; a missile doesn't
+  hit the aircraft that fired it on the way out.
+- Heat seekers see the prebuilt aircraft by their engines (they couldn't see them at all).
+- A stalled aircraft's nose comes down to recover, and the readout says STALL only in the air.
+- The glider's winch comes along when the world moves its middle; trim is saved.
+- Saved, loaded, undone or duplicated, these keep what they were doing: a rocket pod's and a tank gun's
+  reload, a stun gun's charge, an EMP's cool-down, an ejection seat's burn and parachute, a first-aid
+  kit's use, a radar's lock, a sensor's peak, a muzzle-loader's ramming, and the launch clearance of
+  missiles, rockets, grenades, bolts and RPG rounds.
+
 ## 0.5.1 — 2026-11-23
 
 Aircraft fly properly now, the modern jets carry bombs, rockets and heat seekers, there's an F-15EX, a key

@@ -6,7 +6,7 @@ import type { Entity } from '../../world/Entity';
 import type { Human } from '../../entities/Human';
 import type { Firearm } from '../../entities/Firearm';
 import type { Flask } from '../../entities/Flask';
-import { PX, WORLD } from '../../engine/constants';
+import { MIN_ZOOM, PX, WORLD } from '../../engine/constants';
 import { Liquid } from '../../systems/Liquids';
 import { saveToString, loadFromString } from '../../world/SaveLoad';
 import { ENDLESS, ENDLESS_REACH, LAB, mapFromJson, mapToJson, validateMap } from '../../world/Maps';
@@ -126,7 +126,7 @@ export default function tests({ game, controls, kit, human }: TestCtx): Test[] {
       }
       // zoomed right out, the floor still reaches both sides of the view
       r.camX = 7000;
-      r.zoom = r.targetZoom = 8;
+      r.zoom = r.targetZoom = MIN_ZOOM;
       game.renderFrame(1 / 60, 1);
       const meshes = (game.env as unknown as { follow: { position: { x: number }; scale: { x: number } }[] }).follow;
       // (the whole canvas's width either side: more than the view)
@@ -134,7 +134,7 @@ export default function tests({ game, controls, kit, human }: TestCtx): Test[] {
       if (meshes.length < 3) return `${meshes.length} floor meshes follow the camera`;
       for (const m of meshes) {
         const [a, b] = [m.position.x - m.scale.x / 2, m.position.x + m.scale.x / 2];
-        if (a > 7000 - reach || b < 7000 + reach) return `the floor drawn spans ${a.toFixed(0)}..${b.toFixed(0)}, the view at zoom 8 up to ${(7000 - reach).toFixed(0)}..${(7000 + reach).toFixed(0)}`;
+        if (a > 7000 - reach || b < 7000 + reach) return `the floor drawn spans ${a.toFixed(0)}..${b.toFixed(0)}, the view zoomed right out up to ${(7000 - reach).toFixed(0)}..${(7000 + reach).toFixed(0)}`;
       }
       return true;
     }],

@@ -118,10 +118,13 @@ export class Nuke extends Prop {
 
   protected restoreExtra(x: Record<string, unknown>): void {
     if (typeof x.kt === 'number' && x.kt > 0) this.kt = Math.min(NUKE_MAX_KT, Math.max(NUKE_MIN_KT, x.kt));
-    if (typeof x.countdown === 'number' && x.countdown > 0) this.countdown = x.countdown;
+    // (finite, and no longer than the longest it can be set to: from a save edited by hand, Infinity never went off)
+    const most = Math.max(...NUKE_COUNTDOWNS);
+    if (typeof x.countdown === 'number' && Number.isFinite(x.countdown) && x.countdown > 0) this.countdown = Math.min(most, x.countdown);
     if (x.armed) {
       this.armed = true;
-      this.timer = Number(x.timer) || this.countdown;
+      const t = Number(x.timer);
+      this.timer = Number.isFinite(t) && t > 0 ? Math.min(most, t) : this.countdown;
     }
     this.showTimer();
   }

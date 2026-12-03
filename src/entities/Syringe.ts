@@ -238,7 +238,8 @@ export class Syringe extends Blade {
 
   protected restoreExtra(x: Record<string, unknown>): void {
     super.restoreExtra(x);
-    this.fill = typeof x.fill === 'number' ? x.fill : 1;
+    // (from a save edited by hand: a full one at most, and more than "full" would dose forever)
+    this.fill = typeof x.fill === 'number' && Number.isFinite(x.fill) ? Math.max(0, Math.min(1, x.fill)) : 1;
     this.pinkAs = PINK_DRUGS.includes(x.pinkAs as Drug) ? (x.pinkAs as Drug) : null;
     this.refresh();
   }

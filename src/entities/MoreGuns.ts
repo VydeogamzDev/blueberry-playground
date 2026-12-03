@@ -482,5 +482,7 @@ export class Flintlock extends Firearm {
     super.restoreExtra(x);
     this.loaded = typeof x.reload !== 'number';
     this.reload = this.loaded ? 0 : clamp(x.reload as number, 0, FLINT_RELOAD);
+    // (past half way the ball's rammed home already: a load doesn't ram it again, with the sound)
+    this.rammed = !this.loaded && this.reload < FLINT_RELOAD * 0.5;
   }
 }

@@ -144,19 +144,46 @@ class Batch {
   }
 }
 
-/** One page of the sprite atlas: a texture packed in shelves, plus its batch. */
+/**
+ * What every page's texture is made from: clear. Images go straight to the GPU after
+ * (see Sprites.flush()), so nothing is ever written here and the pages share it: each
+ * had its own, 16 MB of zeros kept for as long as the page.
+ */
+let blank: Uint8Array | null = null;
+
+/** A row of a page (see Page): rectangles side by side, as tall as it at most. */
+interface Shelf {
+  y: number;
+  h: number;
+  /** The stretches of it not in use: where each starts and ends, in order. */
+  free: number[];
+  /** How many rectangles are in it. */
+  live: number;
+}
+
+/** How much shorter than a shelf in use a rectangle may be to go in it (the rest of its height is wasted). */
+const SHELF_FIT = 0.7;
+
+/**
+ * One page of the sprite atlas: a texture packed in shelves, plus its batch. What a
+ * sprite gives back is used again by whatever fits: a shelf's free stretches join up,
+ * an empty shelf takes anything as short, empty shelves one over the other join, and
+ * the top ones are given back. Before, a rectangle given back was only used again by
+ * one of exactly its size (or once its whole page was empty), so on a page with
+ * anything else on it, dragging something from small to big left one of every size on
+ * the way behind it, and pieces of things broken, all of odd sizes, filled page after
+ * page for good: 32 MB each, half of it on the GPU.
+ */
 class Page {
   readonly tex: THREE.DataTexture;
   readonly batch: Batch;
-  private shelfY = 0;
-  private shelfH = 0;
-  private x = 0;
-  /** Released rectangles, by size, for the next sprite of the same size. */
-  private spare = new Map<number, Region[]>();
+  /** Bottom to top, one on the other, up to `top`. */
+  private shelves: Shelf[] = [];
+  private top = 0;
   live = 0;
 
   constructor(scene: THREE.Scene) {
-    this.tex = new THREE.DataTexture(new Uint8Array(PAGE * PAGE * 4), PAGE, PAGE);
+    this.tex = new THREE.DataTexture((blank ??= new Uint8Array(PAGE * PAGE * 4)), PAGE, PAGE);
     this.tex.magFilter = THREE.NearestFilter;
     this.tex.minFilter = THREE.NearestFilter;
     this.tex.generateMipmaps = false;
@@ -165,38 +192,69 @@ class Page {
     this.batch = new Batch(this.tex, scene);
   }
 
-  alloc(w: number, h: number): Region | null {
-    const reuse = this.spare.get(w * 4096 + h)?.pop();
-    if (reuse) {
-      this.live++;
-      return reuse;
-    }
+  /** A free w x h rectangle of it, if there's one: `tight`, not in a shelf much taller than it (see SHELF_FIT). */
+  alloc(w: number, h: number, tight = true): Region | null {
     if (w > PAGE || h > PAGE) return null;
-    if (this.x + w > PAGE) {
-      this.shelfY += this.shelfH;
-      this.shelfH = 0;
-      this.x = 0;
+    // the shortest shelf it fits in
+    let best: Shelf | null = null;
+    for (const s of this.shelves) {
+      if (s.h < h || (best && s.h >= best.h)) continue;
+      if (s.live > 0 && tight && h < s.h * SHELF_FIT) continue;
+      let room = false;
+      for (let i = 0; i < s.free.length && !room; i += 2) room = s.free[i + 1] - s.free[i] >= w;
+      if (room) best = s;
     }
-    if (this.shelfY + h > PAGE) return null;
-    const r: Region = { page: this, x: this.x, y: this.shelfY, w, h };
-    this.x += w;
-    this.shelfH = Math.max(this.shelfH, h);
+    if (best && best.live === 0 && best.h > h) {
+      // (an empty one, taller: only as much of it as is needed, the rest left an empty shelf over it)
+      this.shelves.splice(this.shelves.indexOf(best) + 1, 0, { y: best.y + h, h: best.h - h, free: [0, PAGE], live: 0 });
+      best.h = h;
+    }
+    if (!best) {
+      if (this.top + h > PAGE) return null;
+      best = { y: this.top, h, free: [0, PAGE], live: 0 };
+      this.shelves.push(best);
+      this.top += h;
+    }
+    const f = best.free;
+    let i = 0;
+    while (f[i + 1] - f[i] < w) i += 2;
+    const x = f[i];
+    if (x + w === f[i + 1]) f.splice(i, 2);
+    else f[i] = x + w;
+    best.live++;
     this.live++;
-    return r;
+    return { page: this, x, y: best.y, w, h };
   }
 
   release(r: Region): void {
+    const at = this.shelves.findIndex((s) => s.y === r.y);
+    const s = this.shelves[at];
+    if (!s) return;
     this.live--;
-    if (this.live === 0) {
-      // nothing left on the page: start packing it afresh
-      this.spare.clear();
-      this.shelfY = this.shelfH = this.x = 0;
+    s.live--;
+    if (s.live > 0) {
+      // its stretch free again, joined to free ones either side of it
+      const f = s.free;
+      let i = 0;
+      while (i < f.length && f[i] < r.x) i += 2;
+      f.splice(i, 0, r.x, r.x + r.w);
+      if (i + 2 < f.length && f[i + 1] === f[i + 2]) f.splice(i + 1, 2);
+      if (i > 0 && f[i - 1] === f[i]) f.splice(i - 1, 2);
       return;
     }
-    const k = r.w * 4096 + r.h;
-    let list = this.spare.get(k);
-    if (!list) this.spare.set(k, (list = []));
-    list.push(r);
+    // the shelf's empty: one with the empty ones under and over it, and given back if it's the top one
+    s.free = [0, PAGE];
+    let lo = at;
+    while (lo > 0 && this.shelves[lo - 1].live === 0) lo--;
+    let hi = at;
+    while (hi + 1 < this.shelves.length && this.shelves[hi + 1].live === 0) hi++;
+    const first = this.shelves[lo];
+    for (let k = lo + 1; k <= hi; k++) first.h += this.shelves[k].h;
+    this.shelves.splice(lo + 1, hi - lo);
+    if (lo === this.shelves.length - 1) {
+      this.shelves.pop();
+      this.top = first.y;
+    }
   }
 }
 
@@ -218,9 +276,12 @@ export class Sprites {
 
   /** A free rectangle of w x h texels. */
   alloc(w: number, h: number): Region {
-    for (const p of this.pages) {
-      const r = p.alloc(w, h);
-      if (r) return r;
+    // (anywhere it fits well; failing that anywhere it fits, before another page is made)
+    for (const tight of [true, false]) {
+      for (const p of this.pages) {
+        const r = p.alloc(w, h, tight);
+        if (r) return r;
+      }
     }
     const page = new Page(this.scene);
     this.pages.push(page);

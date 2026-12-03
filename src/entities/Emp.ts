@@ -224,14 +224,19 @@ export class EmpGenerator extends Prop {
   }
 
   protected serializeExtra(): Record<string, unknown> {
-    // (charging: a guest's copy shows its lamp)
-    return { radius: this.radius, duration: this.duration, charging: this.cool > 0 };
+    // (charging: a guest's copy shows its lamp; cool, the seconds still to go, to a tenth rounded
+    // up: without it a load could go off again at once, and the lamp stayed on)
+    const x: Record<string, unknown> = { radius: this.radius, duration: this.duration, charging: this.cool > 0 };
+    if (this.cool > 0) x.cool = Math.ceil(this.cool * 10) / 10;
+    return x;
   }
 
   protected restoreExtra(x: Record<string, unknown>): void {
     if (EMP_RADII.includes(x.radius as number)) this.radius = x.radius as number;
     if (EMP_TIMES.includes(x.duration as number)) this.duration = x.duration as number;
-    this.main.setArt(this.art(x.charging === true));
+    // (charging without cool: a save from before it was kept, the whole recharge to go)
+    this.cool = typeof x.cool === 'number' && Number.isFinite(x.cool) ? Math.max(0, Math.min(RECHARGE, x.cool)) : x.charging === true ? RECHARGE : 0;
+    this.main.setArt(this.art(this.cool > 0));
   }
 
   /** What it has knocked out, for how much longer, and which of them it switched off. */

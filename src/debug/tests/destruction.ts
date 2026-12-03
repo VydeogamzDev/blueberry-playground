@@ -4,9 +4,10 @@ import type { Part } from '../../world/Part';
 import type { Debris, DebrisConfig } from '../../entities/Debris';
 import type { Car } from '../../entities/Car';
 import { saveToString, loadFromString } from '../../world/SaveLoad';
+import { PX } from '../../engine/constants';
 
 /** Things not alive coming apart (systems/Structure, entities/Debris). */
-export default function tests({ game, kit }: TestCtx): Test[] {
+export default function tests({ game, kit, controls }: TestCtx): Test[] {
   const solid = (p: Part) => {
     let n = 0;
     for (let y = 0; y < p.h; y++) for (let x = 0; x < p.w; x++) if (p.solidAt(x, y)) n++;
@@ -54,6 +55,117 @@ export default function tests({ game, kit }: TestCtx): Test[] {
       });
       const flying = pieces().filter((d) => d.main.y < 0.6 && Math.hypot(d.main.vx, d.main.vy) > 1.5 && (up.get(d) ?? -Infinity) < 3 / game.stepDt);
       if (flying.length > 2) return `${flying.length} pieces still sliding or rolling along the floor after 4 s (${flying.slice(0, 4).map((d) => `${d.matName} ${Math.hypot(d.main.vx, d.main.vy).toFixed(1)} m/s ${d.main.av.toFixed(0)} rad/s`).join(', ')})`;
+      return true;
+    }],
+    ['extra: destruction: struck till it gives way, a steel box is staved in and a beam bent, each in one piece (0.5.1: three triangles), and struck on, torn; a plank splits into lengths along its grain; a concrete block crumbles', () => {
+      kit.reset();
+      const box = kit.spawn('metal-box', -10, 0.4);
+      const beam = kit.spawn('beam', -5, 0.2);
+      const plank = kit.spawn('plank', 2, 0.2);
+      const block = kit.spawn('concrete-block', 8, 0.3);
+      kit.advance(0.5);
+      /** A blow down on the middle of its top, just more than it can take. */
+      const blow = (e: Entity) => {
+        const p = e.parts[0];
+        e.damage(p, p.hp * 1.05 + 1, 'blunt', { x: p.x, y: p.y + (p.h / 2) * PX }, { x: 0, y: -1 });
+      };
+      /** The top solid pixel's row in a column of a part's picture (its height if there's none). */
+      const topOf = (p: Part, x: number) => {
+        for (let y = 0; y < p.h; y++) if (p.solidAt(x, y)) return y;
+        return p.h;
+      };
+      const was = [solid(box.parts[0]), solid(beam.parts[0]), solid(block.parts[0])];
+      for (const e of [box, beam, plank, block]) blow(e);
+      kit.advance(0.05);
+      const got = [pieces(-12, -8), pieces(-7.5, -2.5), pieces(-0.5, 4.5), pieces(6, 10)];
+      for (const [i, name] of ['steel box', 'steel beam'].entries()) {
+        const l = got[i];
+        if (l.length !== 1) return `the ${name} broke into ${l.length} pieces: steel bends`;
+        if (l[0].matName !== 'metal') return `the bent ${name} is ${l[0].matName}`;
+        const kept = solid(l[0].main) / was[i];
+        if (kept < 0.7 || kept > 1.1) return `the bent ${name} is ${(kept * 100).toFixed(0)}% of what it was`;
+      }
+      // (pushed in under the blow: its top there lower than at its ends)
+      const b = got[0][0].main;
+      const sunk = topOf(b, Math.floor(b.w / 2)) - Math.min(topOf(b, 1), topOf(b, b.w - 2));
+      if (sunk < 2) return `the steel box's top is only ${sunk} px in where it was struck`;
+      const m = got[1][0].main;
+      if (m.h < beam.parts[0].h + 2) return `the beam is ${m.h} px deep, bent (it was ${beam.parts[0].h})`;
+      if (m.colliders.length < 2) return 'the bent beam has one shape over all of it: it would lie on its bend with its ends in the air';
+      // a plank: lengths of it, each much longer than it's deep
+      const w = got[2].filter((d) => solid(d.main) >= 20);
+      if (got[2].length < 2) return `the plank broke into ${got[2].length} pieces`;
+      const stubby = w.find((d) => d.main.w < d.main.h * 2.5);
+      if (stubby) return `a piece of the plank is ${stubby.main.w} x ${stubby.main.h} px: wood splits along its grain`;
+      // concrete: chunks, and some of it gone to rubble and dust
+      if (got[3].length < 3) return `the concrete block broke into ${got[3].length} pieces`;
+      const left = pixels(got[3]) / was[2];
+      if (left > 0.97 || left < 0.5) return `the concrete block's pieces are ${(left * 100).toFixed(0)}% of it: some crumbles away along the breaks`;
+      // the bent box, struck on till that gives way too, tears
+      blow(got[0][0]);
+      kit.advance(0.05);
+      const torn = pieces(-12, -8);
+      if (torn.length < 2) return `the bent box, broken again, is ${torn.length} piece`;
+      return true;
+    }],
+    ['extra: destruction: a picture remade bigger and bigger, as a block dragged from small to 512 px a side is, leaves the sprite atlas no bigger than it needs while other pictures share its page (0.5.1: what was given back was only used again by one of exactly its size, and this took two 32 MB pages more)', () => {
+      kit.reset();
+      const sprites = game.renderer.sprites;
+      const before = sprites.pageCount;
+      // (as Game.rebuildEntity() does it for a part with a picture of its own: the new one made, the old one
+      // given back; and another picture made just after the first, so their page never empties)
+      let r = sprites.alloc(18, 18);
+      const other = sprites.alloc(10, 10);
+      for (let side = 18; side <= 512; side += 2) {
+        const next = sprites.alloc(side + 2, side + 2);
+        sprites.release(r);
+        r = next;
+      }
+      const grew = sprites.pageCount - before;
+      sprites.release(r);
+      sprites.release(other);
+      if (grew > 1) return `the atlas grew by ${grew} pages for one picture`;
+      // and a real block, dragged, is still drawn from its own picture at each size
+      let e: Entity = kit.spawn('concrete-block', 0, 9);
+      for (let side = 16; side <= 256; side += 16) {
+        const next = controls.setSize(e, side, side);
+        if (!next) return `the block would not be made ${side} px a side`;
+        e = next;
+      }
+      if (e.parts[0].w !== 256) return `the block ended ${e.parts[0].w} px wide`;
+      game.remove(e);
+      return true;
+    }],
+    ['extra: destruction: the physics engine breaking is known by each browser’s words for it (Safari’s went unseen: the game froze there, or stopped on the wrong error), and nothing else is', () => {
+      const on = game.onHalt;
+      const was = game.halted;
+      let told = 0;
+      game.onHalt = () => void told++;
+      try {
+        const engine = [
+          'RuntimeError: unreachable',
+          'RuntimeError: memory access out of bounds',
+          'RuntimeError: unreachable executed',
+          'RuntimeError: index out of bounds',
+          'RuntimeError: Unreachable code should not be executed (evaluating \'wasm.world_step()\')',
+          'RuntimeError: Out of bounds memory access (evaluating \'wasm.world_step()\')',
+          'Error: recursive use of an object detected which would lead to unsafe aliasing in rust',
+        ];
+        for (const msg of engine) {
+          game.halted = false;
+          told = 0;
+          if (!game.panicked(msg)) return `not taken for the engine breaking: ${msg}`;
+          if (!game.halted || told !== 1) return `the game didn't stop and say so at: ${msg}`;
+        }
+        game.halted = false;
+        told = 0;
+        for (const msg of ['TypeError: undefined is not an object (evaluating \'a.b\')', 'RangeError: Maximum call stack size exceeded', 'TypeError: Cannot read properties of null']) {
+          if (game.panicked(msg) || game.halted || told) return `taken for the engine breaking: ${msg}`;
+        }
+      } finally {
+        game.halted = was;
+        game.onHalt = on;
+      }
       return true;
     }],
     ['extra: destruction: a grenade beside a steel box only hurts it; C4 against it breaks it; a brick wall’s bricks go to rubble', () => {

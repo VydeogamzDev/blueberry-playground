@@ -52,6 +52,12 @@ export interface ItemDef {
   group?: string;
   /** Can be made any size: its config's w and h (sprite pixels) are its size. */
   resizable?: boolean;
+  /**
+   * Resizable with no picture drawn for each size: its one picture and its shapes are
+   * stretched to the size asked for (see entities/Prop). For simple things of one part
+   * whose workings don't hang on where their pixels are: furniture, a tyre, a wing, a tank.
+   */
+  scaled?: boolean;
   /** Not listed in the toybox (drawn shapes: made with the Shape tool). */
   hidden?: boolean;
   /** A saved contraption: spawns this group of things (see world/Contraptions). */

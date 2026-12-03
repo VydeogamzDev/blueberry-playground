@@ -4,6 +4,7 @@ import type { Human } from '../../entities/Human';
 import { ITEMS, getItem } from '../../catalog/items';
 import { saveToString, loadFromString } from '../../world/SaveLoad';
 import { WORLD_MAP } from '../../world/Maps';
+import { heatOf } from '../../entities/Missiles';
 
 /** The prebuilt aircraft (0.4.5): they stand, fly by the real ones' numbers, and come apart in a crash. */
 export default function tests({ game, controls, kit }: TestCtx): Test[] {
@@ -194,6 +195,142 @@ export default function tests({ game, controls, kit }: TestCtx): Test[] {
       }
       return true;
     }],
+    // ---- after 0.5.1: flown by hand, the pitch hold flew them into the ground
+    ['aircraft: pulled up to 10° on take-off and let go, a Cessna, an SR22, an A-10 and a 737 hold that angle (within 4°) for the rest of 75 s, neither stalling nor diving (0.5.1: the trim wound up and flew them into the ground)', () => {
+      for (const [id, rotate] of [['cessna-172', 30], ['cirrus-sr22', 38], ['a-10', 70], ['boeing-737', 90]] as const) {
+        world();
+        const e = place(id, -150);
+        kit.advance(0.5);
+        controls.selection = new Set([e]);
+        const b = e.parts[0];
+        kit.key('KeyW', true);
+        let phase = 0;
+        let let_go = 0;
+        let lo = Infinity;
+        let hi = -Infinity;
+        let stalled = 0;
+        fly(e, 75, (t) => {
+          const pitch = deg(b.bodyAngle);
+          if (phase === 0 && Math.hypot(b.vx, b.vy) > rotate) {
+            phase = 1;
+            kit.key('KeyQ', true);
+          }
+          if (phase === 1 && pitch >= 10) {
+            phase = 2;
+            let_go = t;
+            kit.key('KeyQ', false);
+          }
+          // (three seconds for the pull to die away)
+          if (phase === 2 && t > let_go + 3) {
+            lo = Math.min(lo, pitch);
+            hi = Math.max(hi, pitch);
+            if (e.stalled) stalled += game.stepDt;
+          }
+        });
+        kit.key('KeyW', false);
+        kit.key('KeyQ', false);
+        if (e.destroyed || e.wrecked) return `${id} crashed (its nose between ${lo.toFixed(0)}° and ${hi.toFixed(0)}°)`;
+        if (phase < 2) return `${id} never got its nose to 10°`;
+        if (lo < 6 || hi > 14) return `${id}: let go at 10°, its nose went from ${lo.toFixed(0)}° to ${hi.toFixed(0)}°`;
+        if (stalled > 1) return `${id}: stalled for ${stalled.toFixed(1)} s`;
+        if (b.y - game.env.groundAt(b.x, 1e6) < 100) return `${id}: only ${(b.y - game.env.groundAt(b.x, 1e6)).toFixed(0)} m up`;
+      }
+      return true;
+    }],
+    ['aircraft: W alone held for 40 s, a Cessna leaves the runway by itself, nose level, and keeps its propeller and gear (0.5.1: trim wound up on the run and pushed its nose into the runway as it lifted)', () => {
+      world();
+      const e = place('cessna-172', -150);
+      kit.advance(0.5);
+      controls.selection = new Set([e]);
+      const b = e.parts[0];
+      kit.key('KeyW', true);
+      let lowest = Infinity;
+      fly(e, 40, () => {
+        if (e.flying) lowest = Math.min(lowest, deg(b.bodyAngle));
+      });
+      kit.key('KeyW', false);
+      if (e.destroyed || e.wrecked) return 'it crashed';
+      if (e.status().includes('PROP GONE')) return 'its propeller hit the runway';
+      if (!e.flying) return 'it never left the ground';
+      if (lowest < -3) return `its nose dropped to ${lowest.toFixed(0)}°`;
+      return true;
+    }],
+    ['aircraft: a Cessna takes off, climbs to 35 m, comes down with the throttle back and lands on its wheels whole, flown with W S Q E', () => {
+      world();
+      const e = place('cessna-172', -150);
+      kit.advance(0.5);
+      controls.selection = new Set([e]);
+      const b = e.parts[0];
+      const keys = { KeyW: false, KeyS: false, KeyQ: false, KeyE: false, KeyA: false };
+      const set = (k: keyof typeof keys, down: boolean) => {
+        if (keys[k] !== down) kit.key(k, (keys[k] = down));
+      };
+      /** A pilot's taps: Q under the angle wanted, E over it, neither within 2°. */
+      const hold = (want: number) => {
+        const pitch = deg(b.bodyAngle);
+        set('KeyQ', pitch < want - 2);
+        set('KeyE', pitch > want + 2);
+      };
+      let phase = 0;
+      let top = 0;
+      fly(e, 150, () => {
+        const alt = b.y - game.env.groundAt(b.x, 1e6);
+        const v = Math.hypot(b.vx, b.vy);
+        top = Math.max(top, alt);
+        if (phase === 0) {
+          set('KeyW', true);
+          if (v > 29) phase = 1;
+        } else if (phase === 1) {
+          hold(8);
+          if (alt > 35) phase = 2;
+        } else if (phase === 2) {
+          set('KeyW', false);
+          set('KeyS', e.T > 0.05);
+          hold(-3);
+          if (alt < 4) phase = 3;
+        } else if (phase === 3) {
+          set('KeyS', true);
+          hold(5);
+          if (!e.flying) phase = 4;
+        } else {
+          set('KeyS', false);
+          set('KeyQ', false);
+          set('KeyE', false);
+          set('KeyA', true);
+        }
+      });
+      for (const k of Object.keys(keys) as (keyof typeof keys)[]) set(k, false);
+      if (e.destroyed || e.wrecked) return `it crashed (phase ${phase}, ${top.toFixed(0)} m at its highest)`;
+      if (phase < 4) return `150 s on it hadn't landed (phase ${phase})`;
+      if (e.status().includes('PROP GONE')) return 'its propeller hit the ground';
+      if (e.parts.slice(1).some((w) => w.destroyed)) return 'it lost a wheel';
+      if (Math.abs(deg(b.bodyAngle)) > 10) return `it ended at ${deg(b.bodyAngle).toFixed(0)}°`;
+      return true;
+    }],
+    ['aircraft: the autopilot (Insert) holds a Cessna within 15 m of the height it was switched on at for 40 s', () => {
+      world();
+      const e = place('cessna-172', -150);
+      e.translate(0, 250);
+      for (const p of e.parts) p.body.setLinvel({ x: 45, y: 0 }, true);
+      e.on = true;
+      e.T = e.N = 0.75;
+      controls.selection = new Set([e]);
+      const b = e.parts[0];
+      fly(e, 3, () => {});
+      kit.press('Insert');
+      if (!e.autopilot) return 'Insert didn’t switch it on';
+      // (its true height: the world is moved back round the camera now and then, see world/Origin)
+      const height = () => b.y + game.origin.y;
+      const y0 = height();
+      let off = 0;
+      fly(e, 40, () => {
+        off = Math.max(off, Math.abs(height() - y0));
+      });
+      if (e.destroyed || e.wrecked) return 'it crashed';
+      if (!e.autopilot) return 'the autopilot let go';
+      if (off > 15) return `it strayed ${off.toFixed(0)} m from its height (ended ${(height() - y0).toFixed(0)} m from it, nose ${deg(b.bodyAngle).toFixed(0)}°)`;
+      return true;
+    }],
     ['aircraft: [ puts an F-15EX’s gear up only in the air (its wheels touch nothing and aren’t drawn), [ again brings it down; saved, it stays up', () => {
       world();
       const e = place('f-15ex', -150);
@@ -256,6 +393,62 @@ export default function tests({ game, controls, kit }: TestCtx): Test[] {
       kit.key('KeyS', false);
       fly(e, 0.6, () => {});
       if (e.ab > 0.2) return `S: afterburner still ${e.ab.toFixed(2)}`;
+      return true;
+    }],
+    ['aircraft: a heat seeker and a bomb let go together don’t meet under the belly (0.5.1: the missile went off there and took the jet with it); a heat seeker sees a prebuilt aircraft by its engines (0.5.1: not at all); nothing reads STALL on its take-off run', () => {
+      world();
+      for (const id of ['f-16', 'a-10', 'f-15ex']) {
+        const e = place(id, -150);
+        e.translate(0, 300);
+        for (const p of e.parts) p.body.setLinvel({ x: 150, y: 0 }, true);
+        e.on = true;
+        e.T = e.N = 1;
+        kit.advance(0.3);
+        // (what a touch screen gets buttons for: see UI.showPilotBar())
+        const o = e.orders();
+        const lacks = (['gear', 'flaps', 'missiles', 'bombs', 'flares', 'autopilot', 'reload'] as const).filter((c) => !o.cmds.includes(c));
+        if (lacks.length || !o.gun) return `${id} offers a touch screen no ${lacks.join(', ') || 'guns'}`;
+        const pairs = Math.min(e.spec.missiles?.length ?? 0, e.spec.bombs?.length ?? 0);
+        if (!pairs) return `${id} has no missile and bomb to let go together`;
+        for (let i = 0; i < pairs; i++) {
+          const n0 = game.entities.length;
+          e.pilotCommand('missiles');
+          e.pilotCommand('bombs');
+          const stores = game.entities.slice(n0);
+          const b = e.parts[0];
+          const where = () => stores.map((q) => `${q.def.id} ${q.destroyed ? 'gone' : `${(q.parts[0].x - b.x).toFixed(1)},${(q.parts[0].y - b.y).toFixed(1)}`}`).join('; ');
+          const at0 = where();
+          let seen = '';
+          fly(e, 0.6, (t) => {
+            if (!seen && (e.wrecked || stores.some((q) => q.destroyed))) seen = `${t.toFixed(2)} s: ${where()}`;
+          });
+          if (e.wrecked || e.destroyed) return `${id}: wrecked letting go of missile and bomb ${i + 1} together (let go at ${at0}; at ${seen})`;
+        }
+        // how it shows to a heat seeker: hot at full power, not at all shut down
+        const hot = heatOf(e);
+        if (hot < 500) return `${id} at full power shows ${hot.toFixed(0)} to a heat seeker`;
+        e.N = 0;
+        if (heatOf(e) > 1) return `${id} with its engines stopped still shows ${heatOf(e).toFixed(0)}`;
+        game.remove(e);
+        kit.advance(0.2);
+      }
+      world();
+      const c = place('cessna-172', -150);
+      c.on = true;
+      c.T = c.N = 1;
+      kit.advance(0.2);
+      const warm = heatOf(c);
+      if (warm < 100 || warm > 500) return `a Cessna at full power shows ${warm.toFixed(0)} to a heat seeker (a jet 900)`;
+      game.remove(c);
+      // a tail-dragger's take-off run: its wing sits near its stalling angle, and that's not a stall
+      const p = place('p-51d', -150);
+      p.on = true;
+      p.T = 1;
+      let read = '';
+      fly(p, 9, () => {
+        if (!p.flying && !read && p.status().includes('STALL')) read = p.status();
+      });
+      if (read) return `on its take-off run a P-51 read: ${read}`;
       return true;
     }],
     ['aircraft: \' reloads everything in what’s selected and what it’s built with: an F-15EX’s stores, a pod welded to a crate, a launcher', () => {

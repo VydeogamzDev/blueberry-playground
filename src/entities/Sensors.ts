@@ -161,13 +161,17 @@ export class Sensor extends Prop {
   }
 
   protected serializeExtra(): Record<string, unknown> {
-    return { limit: this.limit, above: this.above, enabled: this.enabled };
+    const x: Record<string, unknown> = { limit: this.limit, above: this.above, enabled: this.enabled };
+    // (a g-meter's most since reset, to a tenth as its menu shows it: a load kept no record of the crash)
+    if (this.kind === 'g' && this.peak > 0) x.peak = Math.round(this.peak * 10) / 10;
+    return x;
   }
 
   protected restoreExtra(x: Record<string, unknown>): void {
     if (SENSOR_STEPS[this.kind].steps.includes(x.limit as number)) this.limit = x.limit as number;
     if (typeof x.above === 'boolean' && this.kind !== 'proximity') this.above = x.above;
     this.enabled = x.enabled !== false;
+    if (this.kind === 'g') this.peak = typeof x.peak === 'number' && Number.isFinite(x.peak) ? clamp(x.peak, 0, 100) : 0;
   }
 }
 

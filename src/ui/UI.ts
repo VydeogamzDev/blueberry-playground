@@ -1,5 +1,5 @@
 import type { FuelMode } from '../systems/Fuel';
-import type { PilotHud } from '../systems/Piloting';
+import type { PilotCommand, PilotHud } from '../systems/Piloting';
 import { CameraPart } from '../entities/Cameras';
 import { FlightRecorder } from './FlightRecorder';
 import { CHALLENGES, Challenges } from '../systems/Challenges';
@@ -195,6 +195,10 @@ export class UI implements UIBridge {
   private btnFreeze!: HTMLButtonElement;
   /** The drive buttons at the screen's sides (a vehicle selected on a touch screen), and a tank's aim ones among them. */
   private drivePad!: HTMLDivElement;
+  /** A touch screen's buttons for what the aircraft selected can do (see showPilotBar()). */
+  private pilotBar2!: HTMLDivElement;
+  private pilotBarFor = '';
+  private touchBtn!: (label: string, title: string, down: (b: HTMLButtonElement) => void, up?: () => void, into?: HTMLDivElement) => HTMLButtonElement;
   private aimBtns: HTMLButtonElement[] = [];
   private turnBtns: HTMLButtonElement[] = [];
   /** What's flown here (see systems/Piloting): its speed, height, climb and throttle. */
@@ -823,6 +827,9 @@ export class UI implements UIBridge {
       into.appendChild(b);
       return b;
     };
+    this.touchBtn = btn;
+    this.pilotBar2 = el('div', 'pilot-bar hidden');
+    this.root.appendChild(this.pilotBar2);
     // held: automatic weapons keep firing, like holding F
     btn('Use', 'Activate (hold for automatic weapons)', () => c.activate(c.touchTargets(), true), () => c.releaseActivation());
     this.btnFreeze = btn('Freeze', 'Freeze / unfreeze', () => c.toggleFreeze(c.touchTargets()));
@@ -895,6 +902,37 @@ export class UI implements UIBridge {
     sw('Stop', 'Stop this connection', () => c.connect.cancel(), undefined, () => !!c.connect.pending);
     sw('⟲', 'Back to build: the scene as it was before Play', () => c.rewind(), undefined, () => c.history.atCheckpoint);
     this.root.appendChild(this.buildBar);
+  }
+
+  /**
+   * A touch screen's pilot bar: a button for each thing the aircraft selected can do that a
+   * keyboard has a key for (gear, flaps, missiles, rockets, bombs, flares, the autopilot,
+   * reloading), and its gun, held. Made again only when what's flown changes.
+   */
+  private showPilotBar(): void {
+    const c = this.controls;
+    const o = c.touchMode ? c.pilotOrders() : { cmds: [], gun: false };
+    const sig = o.cmds.join(',') + (o.gun ? '+gun' : '');
+    if (sig === this.pilotBarFor) return;
+    this.pilotBarFor = sig;
+    const bar = this.pilotBar2;
+    bar.replaceChildren();
+    bar.classList.toggle('hidden', !sig);
+    if (o.gun) this.touchBtn('Guns', 'Fire its guns (hold)', () => c.holdDrive('pilotFire', true), () => c.holdDrive('pilotFire', false), bar);
+    const names: Partial<Record<PilotCommand, [string, string]>> = {
+      gear: ['Gear', 'Landing gear up or down'],
+      flaps: ['Flaps', 'Flaps: up, half, full'],
+      missiles: ['Missile', 'Fire a heat-seeking missile'],
+      rockets: ['Rocket', 'Fire a rocket'],
+      bombs: ['Bomb', 'Drop a bomb'],
+      flares: ['Flare', 'Let off flares'],
+      autopilot: ['Auto', 'Autopilot: hold this height'],
+      reload: ['Reload', 'Reload its guns and stores'],
+    };
+    for (const cmd of o.cmds) {
+      const n = names[cmd];
+      if (n) this.touchBtn(n[0], n[1], () => c.pilotTouch(cmd), undefined, bar);
+    }
   }
 
   setTouchMode(on: boolean): void {
@@ -1879,8 +1917,9 @@ export class UI implements UIBridge {
     const overlay = el('div', 'overlay');
     const box = el('div', 'panel dialog-panel halt-panel');
     box.appendChild(el('div', 'panel-title')).textContent = 'The game stopped';
-    box.appendChild(el('div', 'panel-note')).textContent =
-      'The physics engine ran into an error, so everything has stopped. ' +
+    const note = box.appendChild(el('div', 'panel-note'));
+    note.textContent =
+      'The game ran into an error it can’t carry on past, so everything has stopped. ' +
       (scene ? `Carry on starts the game again with your scene ${when}. ` : 'Restart starts the game again. ') +
       'The details below say what went wrong: sending them in helps get it fixed.' +
       (desktop ? ` (They’re kept in log.txt too, in ${desktop.dataDir}.)` : '');
@@ -1894,7 +1933,15 @@ export class UI implements UIBridge {
       try {
         if (scene) sessionStorage.setItem(CARRY_ON, scene);
       } catch {
-        // (too big to carry over: it starts again without it)
+        // (too big to carry over, a few megabytes of it: saved as a file instead, once, to load
+        // after; before, the game started again empty and a big build was lost with no word of it)
+        if (scene) {
+          this.download('blueberry-rescued-scene.json', scene);
+          scene = null;
+          go.textContent = 'Restart';
+          note.textContent = 'Your scene is too big to carry over, so it’s been saved as a file, blueberry-rescued-scene.json: after Restart, load it with “Import scene or contraption…” in Settings.';
+          return;
+        }
       }
       location.reload();
     };
@@ -2248,6 +2295,7 @@ export class UI implements UIBridge {
     }
     for (const b of this.aimBtns) if (b.classList.contains('hidden') !== !drive?.aim) b.classList.toggle('hidden', !drive?.aim);
     for (const b of this.turnBtns) if (b.classList.contains('hidden') !== !drive?.turn) b.classList.toggle('hidden', !drive?.turn);
+    this.showPilotBar();
     this.showPilot();
     this.showRace();
     if (targets.length) {

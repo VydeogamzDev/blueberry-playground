@@ -16,6 +16,7 @@ import { MAT } from '../world/Materials';
 import { isGlass } from '../art/vehicles';
 import type { PixelArt } from '../art/PixelArt';
 import type { Part, ShapeSpec } from '../world/Part';
+import type { Entity } from '../world/Entity';
 import type { Game } from '../world/Game';
 import type { PilotCommand, PilotHud } from '../systems/Piloting';
 import type { BulletHit, ContextAction, DamageKind, ImpactInfo, ItemDef, SpawnOptions } from '../world/types';
@@ -765,10 +766,18 @@ export class Aircraft extends Car {
     let u = held ? this.keys.r : 0;
     if (held && authority > 1e-4) {
       const k = (accWant - acc0) / authority;
-      if (this.keys.r === 0) this.trim = clamp(this.trim + k * TRIM_K * dt * 0.2, -1, 1);
+      // (the trim gathers only what's still asked for, not the airframe's own moment taken off above:
+      // that never dies away in steady flight, so gathering it wound the trim up without end and flew
+      // the aircraft into the ground or a stall with the keys let go (0.5.1). Nor while the elevator's
+      // already hard over that way: more trim couldn't move it further)
+      const err = accWant / authority;
+      const full = Math.abs(k + this.trim) >= 1 && err * (k + this.trim) > 0;
+      if (this.keys.r === 0 && !full && this.flying) this.trim = clamp(this.trim + err * TRIM_K * dt * 0.2, -1, 1);
       u = clamp(k + this.trim, -1, 1);
     }
-    if (!this.flying && Math.hypot(b.vx, b.vy) < 15) this.trim *= Math.max(0, 1 - dt * 2);
+    // (on its wheels the ground holds its nose where it is, whatever the elevator does: trim gathered
+    // there wound up all the way down a take-off run and pushed the nose into the runway at lift-off)
+    if (!this.flying) this.trim *= Math.max(0, 1 - dt * 2);
     if (!held) u = this.keys.r;
     // (on its wheels, the nose held down by the nose wheel: the stick all the way back, or forward, till it's turning as fast as asked)
     else if (!this.flying && this.keys.r && this.keys.r * b.body.angvel() < s.pitchRate * DEG) u = this.keys.r;
@@ -865,7 +874,10 @@ export class Aircraft extends Car {
       }
       if (this.autopilot) this.steerToHeight(dt);
       // (stalled, the assist lets the nose down till the wing flies again)
-      if (this.stalled && this.flying) this.hold -= this.body.flip * 12 * DEG * dt;
+      // (a stalled wing is unloaded: nose down from a stall, and up from one pushed into from below,
+      // which this used to deepen. Not in its first second off the ground: a tail-dragger sits past
+      // its stalling angle, and lifting off it lost several degrees of the climb it was let go at)
+      if (this.stalled && this.groundT > 1) this.hold -= this.body.flip * Math.sign(this.aoa) * 12 * DEG * dt;
       want = clamp(wrapAngle(this.hold - a) * HOLD_K, -rate, rate);
     } else {
       this.holding = false;
@@ -1168,13 +1180,59 @@ export class Aircraft extends Car {
     if (!e) return false;
     this.bombsLeft--;
     const v = b.body.linvel();
+    const clear = this.clearOf();
     for (const q of e.parts) {
-      q.setNoCollide(this.parts);
+      q.setNoCollide(clear);
       q.body.setLinvel({ x: v.x, y: v.y - 0.5 }, true);
     }
+    this.letGo(e);
     (e as { drop?(): void }).drop?.();
     g.sound.play('machine/rope_snap', { gain: 0.3, x: p.x, rate: 0.7 });
     return true;
+  }
+
+  /** The floating origin moved (see world/Origin): where its winch stands moves with it (a long launch crossed a move, and the cable then pulled from 64 m off). */
+  shifted(dx: number, dy: number): void {
+    super.shifted(dx, dy);
+    if (this.winch) {
+      this.winch.x += dx;
+      this.winch.y += dy;
+    }
+  }
+
+  /** Stores let go in the last second, and the step till which each counts as just let go (see clearOf()). */
+  private fresh: { e: Entity; until: number }[] = [];
+
+  /**
+   * What a store just let go mustn't knock against: the aircraft's own parts, and the
+   * stores let go in the last second. 0.5.1: a heat seeker and a bomb let go together met
+   * under the belly, their rail and pylon side by side, and the missile went off there
+   * and took the aircraft with it.
+   */
+  private clearOf(): Part[] {
+    const now = this.game.physics.stepCount;
+    this.fresh = this.fresh.filter((f) => f.until > now && !f.e.destroyed);
+    const out = this.parts.filter((q) => !q.destroyed);
+    for (const f of this.fresh) for (const q of f.e.parts) if (!q.destroyed) out.push(q);
+    return out;
+  }
+
+  private letGo(e: Entity): void {
+    this.fresh.push({ e, until: this.game.physics.stepCount + Math.round(1 / this.game.stepDt) });
+  }
+
+  /**
+   * How hot it shows to a heat seeker (see Missiles.heatOf()): its engines, by how hard
+   * they're running, a jet's far more than a propeller's or a rotor's, and more again on
+   * afterburner. 0.5.1: no prebuilt aircraft showed at all, so a heat seeker fired at
+   * one found nothing and flew straight on.
+   */
+  heatSignature(): number {
+    const kind = this.spec.power?.kind;
+    if (!kind || this.wrecked) return 0;
+    const n = clamp(this.N, 0, 1);
+    if (kind === 'jet') return n * 900 * (1 + 1.5 * clamp(this.ab, 0, 1));
+    return n * (kind === 'prop' ? 300 : 450);
   }
 
   /** Fires its next rocket off its rail (0.5.0), along the thrust line. */
@@ -1189,8 +1247,9 @@ export class Aircraft extends Car {
     const tilt = (this.spec.power?.tilt ?? 0) * DEG;
     const dir = b.localDir(b.flip * Math.cos(tilt), Math.sin(tilt));
     const v = b.body.linvel();
-    const m = launchRocket(g, this, def, p, dir, b.flip < 0, this.zBase, this.parts, v);
+    const m = launchRocket(g, this, def, p, dir, b.flip < 0, this.zBase, this.clearOf(), v);
     if (!m) return false;
+    this.letGo(m);
     m.carried = Math.max(0, v.x * dir.x + v.y * dir.y);
     this.rocketsLeft--;
     return true;
@@ -1213,12 +1272,15 @@ export class Aircraft extends Car {
     for (let k = 0; k < 80 && b.colliders.some((c) => c.containsPoint(p)); k++) p = b.pixelToWorld(at[0], at[1] + k * 2);
     const down = b.localDir(0, -1);
     p = { x: p.x + down.x * 0.35, y: p.y + down.y * 0.35 };
-    const own = this.parts.filter((q) => !q.destroyed);
+    const own = this.clearOf();
     const [m] = launchVolley(g, {
       round: def, version: 'standard', at: p, dir: b.localDir(b.flip, 0), inset: 0, flipped: b.flip < 0, zBase: this.zBase,
       speed: 8, cold: false, guides: [{ kind: 'none' }], own, carry: b.body.linvel(),
     });
     if (!m) return false;
+    this.letGo(m);
+    // (clear of its aircraft only once it's a length of it away: see Missile.clearD)
+    m.clearD = b.w * PX + 2;
     m.heatSeek = true;
     m.ignore = new Set([this]);
     const v = b.body.linvel();
@@ -1383,6 +1445,26 @@ export class Aircraft extends Car {
 
   // ---- what's said, drawn and heard ---------------------------------------------
 
+  /**
+   * The orders it has something to answer with (see pilotCommand()), and whether it has a gun:
+   * what a touch screen shows buttons for (see UI's pilot bar). 0.5.0 and 0.5.1 gave aircraft
+   * gear, flaps, missiles, rockets, bombs and flares, each on a key, and nothing to tap.
+   */
+  orders(): { cmds: PilotCommand[]; gun: boolean } {
+    if (this.destroyed || this.wrecked || this.body.destroyed) return { cmds: [], gun: false };
+    const s = this.spec;
+    const cmds: PilotCommand[] = [];
+    if (this.cfg.bodyUp) cmds.push('gear');
+    if (s.wing?.flapCl) cmds.push('flaps');
+    if (s.missiles) cmds.push('missiles');
+    if (s.rockets) cmds.push('rockets');
+    if (s.bombs) cmds.push('bombs');
+    if (s.flares) cmds.push('flares');
+    if (s.wing) cmds.push('autopilot');
+    if (s.missiles || s.rockets || s.bombs || s.flares || s.gun) cmds.push('reload');
+    return { cmds, gun: !!s.gun };
+  }
+
   pilotCommand(cmd: PilotCommand): boolean {
     // (0.5.1: an order to one whose airframe's gone touched a body no longer in the world: the
     // physics engine's panic, and the next step's 'recursive use of an object' crash)
@@ -1505,7 +1587,8 @@ export class Aircraft extends Car {
     if (this.spec.missiles) out.push(`${this.missilesLeft} missiles`);
     if (this.rotorGone) out.push(this.spec.rotor ? 'ROTOR GONE' : 'PROP GONE');
     if (this.tailGone) out.push('TAIL ROTOR GONE');
-    if (this.stalled) out.push('STALL');
+    // (not on its wheels: a tail-dragger's wing is past its stalling angle all the way down the runway)
+    if (this.stalled && this.flying) out.push('STALL');
     const v = this.body.body.linvel();
     if (Math.hypot(v.x, v.y) > this.spec.vne * Math.sqrt(RHO0 / this.rhoAt(this.body.y))) out.push('OVERSPEED');
     return out.join(', ');
@@ -1717,6 +1800,9 @@ export class Aircraft extends Car {
     if (this.capsUsed) x.caps = true;
     if (this.ejected) x.ej = true;
     if (this.ab > 0.05) x.ab = Math.round(this.ab * 100) / 100;
+    // (its trim, as so much nose up whichever way it faces: an aircraft flipped, duplicated or loaded
+    // in flight flew on untrimmed, and sank or climbed till the trim was gathered again)
+    if (Math.abs(this.trim) > 0.005) x.tr = Math.round(this.trim * this.body.flip * 1000) / 1000;
     return x;
   }
 
@@ -1743,6 +1829,7 @@ export class Aircraft extends Car {
     if (this.spec.missiles && typeof x.ml === 'number') this.missilesLeft = clamp(Math.round(x.ml), 0, this.spec.missiles.length);
     this.capsUsed = !!x.caps;
     this.ejected = !!x.ej;
+    if (typeof x.tr === 'number' && Number.isFinite(x.tr)) this.trim = clamp(x.tr, -1, 1) * this.body.flip;
   }
 
   protected onDestroy(): void {

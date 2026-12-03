@@ -1,10 +1,10 @@
 import { BROKEN, Entity, WORN } from '../world/Entity';
 import type { Part, ShapeSpec } from '../world/Part';
 import type { Game } from '../world/Game';
-import type { ItemDef, SpawnOptions, ImpactInfo, DamageKind, BulletHit } from '../world/types';
+import { SIZE_LIMITS, type ItemDef, type SpawnOptions, type ImpactInfo, type DamageKind, type BulletHit } from '../world/types';
 import { GLASS, hardness, softness, type PhysMaterial } from '../world/Materials';
 import { LOAD_MIN } from '../systems/Impacts';
-import type { PixelArt } from '../art/PixelArt';
+import { PixelArt } from '../art/PixelArt';
 import type { V2 } from '../engine/math';
 import type { Debris } from './Debris';
 import { PX } from '../engine/constants';
@@ -83,6 +83,68 @@ const CRUSHING = 0.01;
  */
 const ASH_PX = 240;
 
+/** A picture stretched to w x h px: each pixel the one nearest it in the picture as drawn. */
+function stretchArt(a: PixelArt, w: number, h: number): PixelArt {
+  const out = new PixelArt(w, h);
+  for (let y = 0; y < h; y++) {
+    const sy = Math.min(a.h - 1, Math.floor(((y + 0.5) * a.h) / h));
+    for (let x = 0; x < w; x++) out.px[y * w + x] = a.px[sy * a.w + Math.min(a.w - 1, Math.floor(((x + 0.5) * a.w) / w))];
+  }
+  return out;
+}
+
+/** A shape stretched sx by sy (what's round, by the lesser of them: see Prop.keepsShape). */
+function stretchShape(s: ShapeSpec, sx: number, sy: number): ShapeSpec {
+  const k = Math.min(sx, sy);
+  switch (s.kind) {
+    case 'box':
+      return { ...s, w: s.w * sx, h: s.h * sy, x: (s.x ?? 0) * sx, y: (s.y ?? 0) * sy, ...(s.r !== undefined ? { r: s.r * k } : {}) };
+    case 'ball':
+      return { ...s, r: s.r * k, x: (s.x ?? 0) * sx, y: (s.y ?? 0) * sy };
+    case 'capsule':
+      return { ...s, halfH: s.halfH * k, r: s.r * k, x: (s.x ?? 0) * sx, y: (s.y ?? 0) * sy };
+    default:
+      return { ...s, pts: s.pts.map(([x, y]): [number, number] => [x * sx, y * sy]), ...(s.r !== undefined ? { r: s.r * k } : {}) };
+  }
+}
+
+/**
+ * A prop's config at the size its spawn config asks for (see ItemDef.scaled), if that's
+ * not its own: its picture and shapes stretched, its hit points (where they're given)
+ * by its area. Something round (`keeps`) is made the same times bigger both ways. Null
+ * if no size is asked for, or its own.
+ */
+function stretched(cfg: PropConfig, c: SpawnOptions['config'], keeps: boolean): { cfg: PropConfig; w: number; h: number; area: number } | null {
+  let w = Number(c?.w);
+  let h = Number(c?.h);
+  if (!(w > 0 && h > 0)) return null;
+  const base = cfg.art();
+  const fit = (v: number) => Math.max(SIZE_LIMITS.min, Math.min(SIZE_LIMITS.max, Math.round(v)));
+  if (keeps) {
+    const k = Math.min(w / base.w, h / base.h, SIZE_LIMITS.max / Math.max(base.w, base.h));
+    w = base.w * k;
+    h = base.h * k;
+  }
+  w = fit(w);
+  h = fit(h);
+  if (w === base.w && h === base.h) return null;
+  const sx = w / base.w;
+  const sy = h / base.h;
+  const art = stretchArt(base, w, h);
+  return {
+    cfg: {
+      ...cfg,
+      art: () => art,
+      ownTexture: true,
+      ...(cfg.shapes ? { shapes: cfg.shapes.map((s) => stretchShape(s, sx, sy)) } : {}),
+      ...(cfg.hp !== undefined ? { hp: cfg.hp * sx * sy } : {}),
+    },
+    w,
+    h,
+    area: sx * sy,
+  };
+}
+
 /**
  * A single rigid object: crates, boxes, planks, furniture, and every machine,
  * gun and gadget made of one part. As strong as what it's made of, for its size
@@ -101,13 +163,28 @@ export class Prop extends Entity {
   protected breakForce = 0.5;
   /** Which way it was struck as it broke, if known (pieces fly along it). */
   protected breakDir: V2 | undefined = undefined;
+  /** What broke it (see breakApart()): steel bends under a blow and tears in a blast. */
+  protected breakKind: DamageKind | undefined = undefined;
   /** It ran away molten (see onTemp()): drips, not pieces. */
   protected melted = false;
+  /** How many times its usual area it is (see ItemDef.scaled): what it holds or does by its size goes by this. */
+  readonly sizeScale: number = 1;
+  /** It keeps its proportions when it's resized (see ItemDef.scaled): something round can't be stretched one way. */
+  readonly keepsShape: boolean = false;
   /** It burnt away (see damage()): ash, not pieces. */
   protected burnt = false;
 
   constructor(game: Game, def: ItemDef, cfg: PropConfig, x: number, y: number, opts: SpawnOptions) {
     super(game, def, opts.flip ?? false);
+    if (def.scaled) {
+      this.keepsShape = !!cfg.shapes?.some((s) => s.kind === 'ball' || s.kind === 'capsule' || (s.kind === 'box' && !!s.angle));
+      const sized = stretched(cfg, opts.config, this.keepsShape);
+      if (sized) {
+        cfg = sized.cfg;
+        this.sizeScale = sized.area;
+        this.config = { w: sized.w, h: sized.h };
+      }
+    }
     this.cfg = cfg;
     this.main = this.addPart({
       name: def.name,
@@ -182,12 +259,16 @@ export class Prop extends Entity {
     const share = Math.min(1, info.otherMass / Math.max(0.05, this.main.mass)) * (info.other ? hardness(info.other.mat) : 1);
     const k = ((info.speed - v0) / (mat.toughness - v0)) ** 2 * share;
     if (k < 0.004) return;
-    if (k > 0.02) this.dent(info.part, info.point);
+    if (k > 0.02) this.dent(info.part, info.point, info.normal, k);
     this.damage(info.part, this.main.maxHp * k, 'blunt', info.point, info.normal);
   }
 
-  /** A knock's dent: the pixels where it struck pushed in (darker). */
-  private dent(p: Part, at: V2): void {
+  /** A knock's dent: steel pushed in where it struck, the harder the deeper (see Structure.dent()); anything else marked darker there. */
+  private dent(p: Part, at: V2, dir: V2 | undefined, k: number): void {
+    if (this.game.structure.bends(p)) {
+      this.game.structure.dent(p, at, dir, 1 + Math.min(1.5, k * 6));
+      return;
+    }
     const q = p.worldToPixel(at.x, at.y);
     for (let j = -1; j <= 1; j++) {
       for (let i = -1; i <= 1; i++) {
@@ -268,6 +349,7 @@ export class Prop extends Entity {
       const over = Math.min(2, (amount - Math.max(0, before)) / Math.max(1, part.maxHp));
       this.breakForce = (FORCE[kind] ?? 0.5) * (1 + over);
       this.breakDir = dir;
+      this.breakKind = kind;
       this.shatter(point);
     }
   }
@@ -301,6 +383,15 @@ export class Prop extends Entity {
       this.game.structure.melt(this.main);
       return [];
     }
-    return this.game.structure.fracture(this.main, { at: point, dir: this.breakDir, force: this.breakForce });
+    const b = { at: point, dir: this.breakDir, force: this.breakForce };
+    // steel bends before it breaks: a blow that's the end of it leaves it staved in, in one piece
+    // (see Structure.crumple()); a blast that breaks it, or a blade or a beam through it, tears it
+    const k = this.breakKind;
+    const torn = k === 'cut' || k === 'laser' || k === 'acid' || k === 'explosion';
+    if (!torn && this.game.structure.bends(this.main)) {
+      const d = this.game.structure.crumple(this.main, b);
+      if (d) return [d];
+    }
+    return this.game.structure.fracture(this.main, b);
   }
 }

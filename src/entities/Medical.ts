@@ -7,7 +7,7 @@ import { PX } from '../engine/constants';
 import { CLEAR, type PixelArt } from '../art/PixelArt';
 import { DRUG_RAMPS } from '../art/items';
 import { GAUZE, GAUZE_COLORS, type DefibLight } from '../art/medical';
-import type { V2 } from '../engine/math';
+import { clamp, type V2 } from '../engine/math';
 import type { RAPIER } from '../engine/Physics';
 import type { Part } from '../world/Part';
 import type { Game } from '../world/Game';
@@ -322,11 +322,13 @@ export class FirstAidKit extends Item {
   }
 
   protected serializeExtra(): Record<string, unknown> {
-    return { uses: this.uses };
+    // (seeing to someone, the use under way isn't kept: it goes back in the kit, or a load
+    // would spend it with no one healed)
+    return { uses: this.treating ? Math.min(KIT.uses, this.uses + 1) : this.uses };
   }
 
   protected restoreExtra(x: Record<string, unknown>): void {
-    if (typeof x.uses === 'number') this.uses = x.uses;
+    if (typeof x.uses === 'number' && Number.isFinite(x.uses)) this.uses = clamp(Math.round(x.uses), 0, KIT.uses);
     if (this.uses <= 0) this.main.setArt(this.art(true));
   }
 }
@@ -510,6 +512,6 @@ export class Defibrillator extends Item {
 
   protected restoreExtra(x: Record<string, unknown>): void {
     if (x.state === 'charging' || x.state === 'ready') this.state = x.state;
-    this.chargeT = typeof x.charge === 'number' ? x.charge : 0;
+    this.chargeT = typeof x.charge === 'number' && Number.isFinite(x.charge) ? clamp(x.charge, 0, DEFIB.charge) : 0;
   }
 }

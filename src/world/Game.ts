@@ -75,6 +75,9 @@ export interface Pointer extends V2 {
 }
 
 /** Central hub: owns the world, systems, entity list and the fixed-step loop. */
+/** Frames in a row an error may spoil before the game stops and says so (see Game.frameAt()): a second of them. */
+const FAILED_FRAMES = 60;
+
 export class Game {
   readonly renderer: Renderer;
   readonly physics: Physics;
@@ -827,12 +830,20 @@ export class Game {
   /** Told as the frames stop (see halted), with what broke it: the interface says so, and offers to carry on. */
   onHalt: ((error: unknown) => void) | null = null;
 
+  /** Frames in a row that threw (see frameAt()). */
+  private failed = 0;
+
   private frameAt(now: number): void {
     if (this.halted) return;
     try {
       this.frameBody(now);
+      this.failed = 0;
     } catch (e) {
-      if (!this.panicked(e)) throw e;
+      if (this.panicked(e)) return;
+      // (any other error, every frame for a second: the game's stuck, the scene frozen with
+      // nothing said. It stops and says so, as for the engine)
+      if (++this.failed >= FAILED_FRAMES) this.halt(e);
+      throw e;
     }
   }
 
@@ -844,12 +855,22 @@ export class Game {
    * every uncaught error here, so the first panic is the one reported.
    */
   panicked(e: unknown): boolean {
-    if (!/unreachable|recursive use|memory access out of bounds/.test(String(e))) return false;
-    if (this.halted) return true;
+    // (as each browser words a trap in WebAssembly: Chrome 'unreachable' and 'memory access out
+    // of bounds', Firefox 'unreachable executed' and 'index out of bounds', Safari 'Unreachable
+    // code should not be executed' and 'Out of bounds memory access'. Safari's, with their
+    // capitals, weren't known: there the first panic went by, and the game froze or stopped a
+    // frame later on 'recursive use', which says nothing of what did it)
+    if (!/unreachable|recursive use|memory access out of bounds|out of bounds memory access|index out of bounds|out of memory/i.test(String(e))) return false;
+    this.halt(e);
+    return true;
+  }
+
+  /** Stops the frames for good, the player told what did it (see onHalt): the engine broken, the picture lost, an error every frame. */
+  halt(e: unknown): void {
+    if (this.halted) return;
     this.halted = true;
     if (this.onHalt) this.onHalt(e);
-    else console.error('The physics engine broke; the game has stopped (reload to go on).', e);
-    return true;
+    else console.error('The game has stopped (reload to go on).', e);
   }
 
   private frameBody(now: number): void {

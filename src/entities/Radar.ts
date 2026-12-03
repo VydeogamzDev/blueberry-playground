@@ -390,14 +390,19 @@ export class Radar extends Prop implements MissileGuidance {
     this.lostT = typeof x.lost === 'number' && x.lost > 0 ? x.lost : 0;
     // (a lock kept from a game with others in it, loaded alone: it's this player's now)
     if (typeof x.owner === 'number') this.owner = this.game.net ? x.owner : 1;
-    if (!guest) return;
+    const at = x.at as number[] | undefined;
+    const seen = Array.isArray(at) && at.length === 2 && at.every(Number.isFinite) ? { x: at[0], y: at[1] } : null;
+    if (!guest) {
+      // (out of sight: where it was last seen, kept for restoreLinks(), or the lock would guide to where it really is)
+      if (this.lostT > 0 && seen) this.lastAt = seen;
+      return;
+    }
     const byNet = (id: unknown): Entity | null => (typeof id === 'number' && id > 0 ? this.game.entities.find((e) => e.netId === id && !e.destroyed) ?? null : null);
     this.holder = typeof x.holder === 'number' ? x.holder : 0;
     this.lock = byNet(x.lockNet);
     this.candidate = this.lock ? null : byNet(x.cand);
     this.locking = typeof x.locking === 'number' ? x.locking : 0;
-    const at = x.at as number[] | undefined;
-    this.lastAt = this.lock && Array.isArray(at) && at.length === 2 && at.every(Number.isFinite) ? { x: at[0], y: at[1] } : this.lock?.center() ?? null;
+    this.lastAt = this.lock && seen ? seen : this.lock?.center() ?? null;
     if (this.holder || this.lock) overlay(this.game).on.add(this);
   }
 

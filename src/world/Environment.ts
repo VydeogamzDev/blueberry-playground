@@ -12,7 +12,7 @@ import { WorldGround } from './WorldGround';
  * How wide (m) the floor and ceiling drawn on an endless map are: wider than
  * any view, they follow the camera along (see Environment.frame()).
  */
-const FOLLOW_W = 1024;
+const FOLLOW_W = 4096;
 
 /** A poured-concrete slab tile (64x32 art px) drawn from one ramp. */
 function slabTile(seed: number, r: Ramp): PixelArt {

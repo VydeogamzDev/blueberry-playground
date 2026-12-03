@@ -41,10 +41,17 @@ export class WeldUnits {
     const C = this.game.connections;
     this.at = C.version;
     const parent = new Map<Part, Part>();
+    // (every part on the way pointed straight at the root: with only the one asked about, a row of
+    // parts welded each to the next was walked end to end for each of them, 12 million steps for
+    // 5,000 parts, at every weld made or broken and every move of the floating origin)
     const find = (p: Part): Part => {
       let r = p;
       while (parent.get(r) !== r) r = parent.get(r)!;
-      parent.set(p, r);
+      while (p !== r) {
+        const next = parent.get(p)!;
+        parent.set(p, r);
+        p = next;
+      }
       return r;
     };
     for (const k of C.list) {

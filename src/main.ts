@@ -59,6 +59,9 @@ async function boot(): Promise<void> {
   // (a physics panic outside a frame, in a key or click handler: stopped at once, the panic itself reported)
   window.addEventListener('error', (ev) => game.panicked(ev.error ?? ev.message));
   window.addEventListener('unhandledrejection', (ev) => game.panicked(ev.reason));
+  // (the browser took the picture's memory back, as Safari does when it runs short: nothing can be
+  // drawn any more. The scene is still there to be saved, so it stops and offers to carry on)
+  canvas.addEventListener('webglcontextlost', () => game.halt(new Error('The graphics were lost (webglcontextlost): the browser took back the memory the picture is drawn with.')));
   if (desktop) {
     // (its animation frames may run unthrottled: the screen's refresh is told, not measured)
     game.setDisplayHz(desktop.displayHz);

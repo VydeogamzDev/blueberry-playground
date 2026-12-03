@@ -1639,6 +1639,37 @@ html {
   display: none;
 }
 
+/* flying on a touch screen: what the aircraft can do (see UI.showPilotBar()), over the drive buttons; it wraps on a narrow screen */
+.pilot-bar {
+  position: absolute;
+  left: 50%;
+  bottom: calc(226px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+  padding: 4px;
+  width: max-content;
+  max-width: calc(100vw - 16px);
+  background: rgba(24, 26, 29, 0.8);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  z-index: 5;
+}
+
+.pilot-bar.hidden {
+  display: none;
+}
+
+/* (a phone on its side: between the drive buttons, not over them, the screen's only 375 px high) */
+@media (max-height: 520px) {
+  .pilot-bar {
+    bottom: calc(84px + env(safe-area-inset-bottom));
+    max-width: calc(100vw - 290px - env(safe-area-inset-left) - env(safe-area-inset-right));
+  }
+}
+
 /* building on a touch screen: above the selection's bar */
 .touchbar.buildbar {
   bottom: 84px;
@@ -1974,14 +2005,15 @@ body:not(.touch) .touch-only {
     bottom: calc(212px + env(safe-area-inset-bottom));
   }
 
-  /* (the tool bar has the top: low down between the drive buttons, over the selection's bar) */
+  /* (under the tool bar, however many rows that takes, beside the toybox's strip: low down between the drive
+     buttons, where it was, it lay over the building switches, the name of what's selected and the pilot's buttons) */
   .pilot-hud {
-    top: auto;
-    bottom: calc(84px + env(safe-area-inset-bottom));
+    top: calc(var(--tb-bottom, 138px) + 6px);
+    left: calc(50% + 23px + env(safe-area-inset-left) / 2);
     font-size: 10px;
     white-space: normal;
     width: max-content;
-    max-width: calc(100vw - 160px - env(safe-area-inset-left) - env(safe-area-inset-right));
+    max-width: calc(100vw - 62px - env(safe-area-inset-left) - env(safe-area-inset-right));
   }
 }
 

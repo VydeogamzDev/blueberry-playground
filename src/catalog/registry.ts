@@ -1,4 +1,4 @@
-import { register, registerProps } from './items';
+import { getItem, register, registerProps } from './items';
 import { registerWeapons, registerMelee, registerExplosives, registerMedical, registerLiquids, registerMachinery, registerDevices, registerTools } from './weapons';
 import { registerVehicles } from './vehicles';
 import { registerAircraft } from './aircraft';
@@ -110,4 +110,22 @@ export function registerAll(): void {
   registerRails();
   registerPlaces();
   registerFloats();
+  for (const id of SCALED) {
+    const d = getItem(id);
+    if (!d) continue;
+    d.resizable = true;
+    d.scaled = true;
+  }
 }
+
+/**
+ * Things of one part with one picture that can be made any size all the same, that
+ * picture and their shapes stretched (see ItemDef.scaled): what a build wants bigger or
+ * smaller that had no size handles (0.5.1: only crates, boxes, beams, planks, bricks,
+ * blocks and glass did).
+ */
+const SCALED = [
+  'chair', 'table', 'tire', 'ball', 'buoyancy-tube',
+  'armour-plate', 'ramp', 'rocket-pad',
+  'fin', 'wing', 'heat-shield', 'fuel-tank', 'big-fuel-tank',
+];

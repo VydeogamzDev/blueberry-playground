@@ -132,12 +132,35 @@ export class EjectionSeat extends Cockpit implements Commanded {
   }
 
   protected serializeExtra(): Record<string, unknown> {
-    return { ...super.serializeExtra(), fired: this.fired };
+    const x: Record<string, unknown> = { ...super.serializeExtra(), fired: this.fired };
+    // (mid-ejection: the rocket's burn and the time till the pilot's let go, or a load leaves them strapped in a fired seat)
+    if (this.burnT > 0) x.burnT = this.burnT;
+    if (this.partT >= 0) x.partT = this.partT;
+    return x;
   }
 
   protected restoreExtra(x: Record<string, unknown>): void {
     super.restoreExtra(x);
     this.fired = !!x.fired;
+    this.burnT = this.fired ? num(x.burnT, 0, EJECT_BURN, 0) : 0;
+    this.partT = this.fired ? num(x.partT, -1, EJECT_PART, -1) : -1;
+  }
+
+  /** The pilot, and once let go, the chute still to open on them (and how long it has waited). */
+  serializeLinks(ref: (e: Entity) => number): Record<string, unknown> | undefined {
+    const links = super.serializeLinks(ref);
+    const w = this.chute;
+    if (!w || w.pack.destroyed || w.who.destroyed) return links;
+    return { ...links, chute: ref(w.pack), chuteWho: ref(w.who), chuteT: w.t };
+  }
+
+  restoreLinks(links: Record<string, unknown>, get: (i: number) => Entity | undefined): void {
+    super.restoreLinks(links, get);
+    const pack = typeof links.chute === 'number' ? get(links.chute) : undefined;
+    const who = typeof links.chuteWho === 'number' ? get(links.chuteWho) : undefined;
+    if (pack instanceof Parachute && who instanceof Human && !pack.destroyed && !who.destroyed && pack.state === 'packed') {
+      this.chute = { pack, who, t: num(links.chuteT, 0, 3, 0) };
+    }
   }
 }
 

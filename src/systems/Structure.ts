@@ -30,6 +30,134 @@ const BITE_MOST = 0.3;
 /** Pixels a bite's piece is, about: a bigger bite is torn into more of them (at most 4). */
 const BITE_PIECE = 70;
 
+/** The longest side (px) of something bent in one piece (see crumple()): a piece is saved by its pixels, 192 a side at most (see entities/Debris). */
+const BEND_SIDE = 150;
+/** Of a part's picture, the most knocks dent away (see dent()): past that they only mark it. */
+const DENT_MOST = 0.14;
+
+/**
+ * How a material's pieces are shaped (see fracture()). Every material used to break the
+ * same way, into the straight-sided cells nearest each of a few points: a steel box into
+ * three triangles, a plank cut square across, a brick into neat wedges.
+ */
+interface Grain {
+  /** Times longer than wide its pieces are, along the grain (wood splits along it). */
+  long: number;
+  /** How far (px) fibres side by side break apart from each other: a splintered end. */
+  jag: number;
+  /** How far (px) a break wanders from straight: a torn or crumbled edge. */
+  rough: number;
+  /** How far (px) it goes before it turns. */
+  wave: number;
+  /** How much the pieces differ in size (0: all alike). */
+  mix: number;
+  /** Of the pixels along a break, the share that crumble away (stone's rubble and dust). */
+  crumble: number;
+}
+
+function grainOf(mat: string): Grain {
+  switch (mat) {
+    case 'wood':
+      return { long: 5, jag: 5, rough: 0.5, wave: 3, mix: 0.4, crumble: 0 };
+    case 'stone':
+    case 'concrete':
+      return { long: 1, jag: 0, rough: 2.4, wave: 5, mix: 0.45, crumble: 0.3 };
+    case 'glass':
+      // (straight-edged shards)
+      return { long: 1, jag: 0, rough: 0, wave: 4, mix: 0.5, crumble: 0 };
+    case 'metal':
+    case 'sheetMetal':
+    case 'robot':
+      return { long: 1, jag: 0, rough: 3.2, wave: 7, mix: 0.4, crumble: 0 };
+    case 'rubber':
+      return { long: 1, jag: 0, rough: 2, wave: 6, mix: 0.3, crumble: 0 };
+    default:
+      return { long: 1, jag: 0, rough: 1.4, wave: 4, mix: 0.6, crumble: 0.1 };
+  }
+}
+
+/** Does this bend before it breaks (steel, sheet metal: see crumple())? */
+export function bends(mat: string): boolean {
+  return mat === 'metal' || mat === 'sheetMetal';
+}
+
+/** Something that wanders smoothly between -1 and 1 over a w × h picture, `wave` px from one turn to the next. */
+function wander(w: number, h: number, wave: number): (x: number, y: number) => number {
+  const cw = Math.ceil(w / wave) + 2;
+  const ch = Math.ceil(h / wave) + 2;
+  const v = new Float32Array(cw * ch);
+  for (let i = 0; i < v.length; i++) v[i] = Math.random() * 2 - 1;
+  return (x, y) => {
+    const fx = Math.max(0, x) / wave;
+    const fy = Math.max(0, y) / wave;
+    const ix = Math.min(cw - 2, Math.floor(fx));
+    const iy = Math.min(ch - 2, Math.floor(fy));
+    const tx = Math.min(1, fx - ix);
+    const ty = Math.min(1, fy - iy);
+    const sx = tx * tx * (3 - 2 * tx);
+    const sy = ty * ty * (3 - 2 * ty);
+    const i = iy * cw + ix;
+    const a = v[i] + (v[i + 1] - v[i]) * sx;
+    const c = v[i + cw] + (v[i + cw + 1] - v[i + cw]) * sx;
+    return a + (c - a) * sy;
+  };
+}
+
+/**
+ * Where each of a part's pixels (`px`: x, y pairs) lies as its material breaks (into `wx`,
+ * `wy`, by pixel): pieces are the pixels nearest each of a few points there (see
+ * fracture()), so with the grain's length shortened they come out long splinters, with
+ * each fibre shifted along it their ends are jagged, and with the whole of it wandering
+ * their edges are torn or crumbled, not ruled.
+ */
+function warp(px: number[], w: number, h: number, g: Grain, wx: Float32Array, wy: Float32Array): void {
+  let x0 = Infinity;
+  let y0 = Infinity;
+  let x1 = -Infinity;
+  let y1 = -Infinity;
+  for (let i = 0; i < px.length; i += 2) {
+    x0 = Math.min(x0, px[i]);
+    x1 = Math.max(x1, px[i]);
+    y0 = Math.min(y0, px[i + 1]);
+    y1 = Math.max(y1, px[i + 1]);
+  }
+  // (the grain runs the long way of it)
+  const alongX = x1 - x0 >= y1 - y0;
+  const n1 = g.rough > 0 ? wander(w, h, g.wave) : null;
+  const n2 = g.rough > 0 ? wander(w, h, g.wave) : null;
+  // (and a finer wander on top, for what tears or crumbles)
+  const fine = g.rough > 1 ? Math.max(1.5, g.wave / 3) : 0;
+  const f1 = fine ? wander(w, h, fine) : null;
+  const f2 = fine ? wander(w, h, fine) : null;
+  // fibres, each a pixel or two across, broken off further along than the next
+  const jag = new Float32Array(alongX ? h : w);
+  if (g.jag > 0) {
+    let v = 0;
+    for (let i = 0; i < jag.length; i++) {
+      if (i === 0 || Math.random() < 0.65) v = (Math.random() * 2 - 1) * g.jag;
+      jag[i] = v;
+    }
+  }
+  for (let i = 0; i < px.length; i += 2) {
+    const x = px[i];
+    const y = px[i + 1];
+    let u = x + 0.5;
+    let v = y + 0.5;
+    if (n1 && n2) {
+      u += n1(x, y) * g.rough;
+      v += n2(x, y) * g.rough;
+    }
+    if (f1 && f2) {
+      u += f1(x, y) * g.rough * 0.35;
+      v += f2(x, y) * g.rough * 0.35;
+    }
+    if (alongX) u = (u + jag[y]) / g.long;
+    else v = (v + jag[x]) / g.long;
+    wx[y * w + x] = u;
+    wy[y * w + x] = v;
+  }
+}
+
 /** How a part breaks (see fracture()). */
 export interface Break {
   /** Where it was struck (world): a brittle thing breaks finest there. */
@@ -146,6 +274,24 @@ export class Structure {
       return null;
     }
     return piecesOf(this.game, p, [{ px, mat: debrisMat(p.mat) }], b, Math.min(0.5, b.force ?? 0.3), b.from ?? 0)[0] ?? null;
+  }
+
+  /**
+   * A part bent out of shape by a blow, in one piece (see crumple()): null if it can't be
+   * (too big, too little of it). The part is the caller's to take away.
+   */
+  crumple(p: Part, b: Break = {}): Debris | null {
+    return crumple(this.game, p, b);
+  }
+
+  /** Is this part of something that bends before it breaks (steel, sheet metal)? */
+  bends(p: Part): boolean {
+    return bends(debrisMat(p.mat));
+  }
+
+  /** A knock's dent in a part, `depth` px in where it struck (see dent()). */
+  dent(p: Part, at: V2, dir: V2 | undefined, depth: number): void {
+    dent(p, at, dir, depth);
   }
 
   /** A part run away molten: glowing drips, falling (the part is the caller's to take away). */
@@ -284,8 +430,10 @@ export function shatter(game: Game, p: Part, at: V2, r: number, glass: (c: Color
 
 /**
  * Breaks a part into pieces of itself (see entities/Debris), as what it's made of
- * breaks: glass into many shards, finest where it was struck; stone and concrete
- * into rubble; wood into a few splinters; steel tears into a few big pieces. A part
+ * breaks (see Grain): glass into many straight-edged shards, finest where it was struck;
+ * stone and concrete into rough chunks of all sizes, crumbling to rubble and dust along
+ * the breaks; wood along its grain, into boards and long splinters with jagged ends;
+ * steel torn into a few big ragged sheets (short of that it bends: see crumple()). A part
  * with components comes apart at their seams first. Each piece goes on as the part
  * was going, flung out from where it was struck, and along the blow; scraps too
  * small for a piece fly off as bits. The part itself is the caller's to take away
@@ -331,6 +479,11 @@ export function fracture(game: Game, p: Part, b: Break = {}): Debris[] {
   }
   const comp = b.parts;
   const owner = new Int32Array(w * h).fill(-1);
+  // where each pixel lies as the material breaks (see warp()): the glass in it as glass does
+  const grain = grainOf(mat);
+  const wx = new Float32Array(w * h);
+  const wy = new Float32Array(w * h);
+  warp(solid, w, h, grain, wx, wy);
   // each component (or the whole, without them), and the glass in it, gets seeds by its size
   // (key: the component, twice over, and 1 more for its glass)
   const groups = new Map<number, number[]>();
@@ -349,46 +502,75 @@ export function fracture(game: Game, p: Part, b: Break = {}): Debris[] {
   for (const [key, px] of groups) {
     const gn = px.length / 2;
     const isGlass = (key & 1) === 1;
+    if (isGlass) warp(px, w, h, grainOf('glass'), wx, wy);
+    const mix = isGlass ? 0.5 : grain.mix;
     const gk = isGlass
       ? Math.max(1, Math.min(MOST, Math.round(gn / sizeOf(GLASS.brittle))))
       : b.whole?.has(key >> 1)
         ? 1
         : Math.max(1, Math.min(MOST, Math.round((k * gn) / n)));
+    // (each seed: where it lies as the material breaks, and how big its piece is beside the others)
     const seeds: number[] = [];
+    const sizes: number[] = [];
     for (let i = 0; i < gk; i++) {
       // near the blow, for what shatters; otherwise well spread (the best of a few at random)
       let pick = 0;
       let best = -1;
-      const near = ax >= 0 && Math.random() < m.brittle * 0.6;
+      // (what bends or splinters breaks where it was struck too, the rest of it left in big pieces)
+      const near = ax >= 0 && Math.random() < Math.max(0.45, m.brittle * 0.6);
       for (let t = 0; t < (i ? 6 : 1); t++) {
         const j = Math.floor(Math.random() * gn) * 2;
         let score: number;
         if (near) score = -((px[j] - ax) ** 2 + (px[j + 1] - ay) ** 2);
         else {
           score = Infinity;
-          for (let s = 0; s < seeds.length; s += 2) score = Math.min(score, (px[j] - seeds[s]) ** 2 + (px[j + 1] - seeds[s + 1]) ** 2);
+          const o = px[j + 1] * w + px[j];
+          for (let s = 0; s < seeds.length; s += 2) score = Math.min(score, (wx[o] - seeds[s]) ** 2 + (wy[o] - seeds[s + 1]) ** 2);
         }
         if (score > best || t === 0) {
           best = score;
           pick = j;
         }
       }
-      seeds.push(px[pick], px[pick + 1]);
+      const o = px[pick + 1] * w + px[pick];
+      seeds.push(wx[o], wy[o]);
+      sizes.push(1 / (1 + mix * (Math.random() * 1.6 - 0.6)) ** 2);
     }
     for (let i = 0; i < px.length; i += 2) {
       let bi = 0;
       let bd = Infinity;
+      const o = px[i + 1] * w + px[i];
       for (let s = 0; s < seeds.length; s += 2) {
-        const d = (px[i] - seeds[s]) ** 2 + (px[i + 1] - seeds[s + 1]) ** 2;
+        const d = ((wx[o] - seeds[s]) ** 2 + (wy[o] - seeds[s + 1]) ** 2) * sizes[s / 2];
         if (d < bd) {
           bd = d;
           bi = s / 2;
         }
       }
-      owner[px[i + 1] * w + px[i]] = next + bi;
+      owner[o] = next + bi;
     }
     for (let s = 0; s < seeds.length; s += 2) ownerMat.push(isGlass ? 'glass' : mat);
     next += seeds.length / 2;
+  }
+  // stone and concrete crumble along their breaks: rubble and dust, and the pieces left chipped
+  if (grain.crumble > 0) {
+    const gone: number[] = [];
+    for (let i = 0; i < solid.length; i += 2) {
+      const x = solid[i];
+      const y = solid[i + 1];
+      const o = y * w + x;
+      const me = owner[o];
+      if (me < 0 || ownerMat[me] === 'glass') continue;
+      const other = (q: number) => owner[q] >= 0 && owner[q] !== me;
+      if (((x > 0 && other(o - 1)) || (x < w - 1 && other(o + 1)) || (y > 0 && other(o - w)) || (y < h - 1 && other(o + w))) && Math.random() < grain.crumble) gone.push(x, y);
+    }
+    // (taken out after, or a break would crumble on and on from the gaps just made)
+    for (let i = 0; i < gone.length; i += 2) owner[gone[i + 1] * w + gone[i]] = -1;
+    if (gone.length) {
+      bits(game, p, gone, b);
+      const c = b.at ?? { x: p.x, y: p.y };
+      if (m.brittle >= 0.8) game.particles.smoke(c.x, c.y, Math.max(1, Math.min(4, Math.round(n / 400))), 0.35, false);
+    }
   }
   // each one's share split where it isn't joined up (4-neighbours)
   const lists = connected(owner, w, h);
@@ -465,9 +647,216 @@ function bits(game: Game, p: Part, px: number[], b: Break): void {
   }
 }
 
+/**
+ * A piece of `p` made a thing of its own: its picture, whose corner is pixel (x0, y0) of
+ * the part's, where that is, as hot, burnt and oily as the part. The piece and its middle.
+ */
+function pieceOf(game: Game, p: Part, art: PixelArt, x0: number, y0: number, mat: string, from: number): { e: Debris; at: V2 } | null {
+  const def = getItem('debris');
+  if (!def) return null;
+  const f = p.flip;
+  // where it was: its middle, from the part's (as Part.pixelToLocal() has it)
+  const at = p.localToWorld((x0 + art.w / 2 - p.w / 2 + p.spriteOffset.x) * f * PX, (p.h / 2 - y0 - art.h / 2 + p.spriteOffset.y) * PX);
+  const e = game.spawn(def, at.x, at.y, { angle: p.bodyAngle, flip: f === -1, config: debrisConfig(art, mat, from || undefined) }) as Debris | null;
+  if (!e) return null;
+  const q = e.main;
+  q.charred = p.charred;
+  q.oil = p.oil;
+  if (p.temp !== q.temp) game.heat.set(q, p.temp);
+  if (p.burning > 0.1) game.fire.ignite(q, p.burning * 0.8);
+  return { e, at };
+}
+
+/** A blow's push on what bends (see crumple(), dent()): where it struck (px), which way (a unit vector), how far in and how far round. */
+interface Push {
+  x: number;
+  y: number;
+  dx: number;
+  dy: number;
+  depth: number;
+  r: number;
+}
+
+/** How much of a push reaches a point (0..1): all of it where it struck, none `r` away. */
+function reach(q: Push, x: number, y: number): number {
+  const t = ((x - q.x) ** 2 + (y - q.y) ** 2) / (q.r * q.r);
+  return t >= 1 ? 0 : (1 - t) ** 2;
+}
+
+/**
+ * Where the metal now at (x, y) came from, pushed in by these blows, and how far in it
+ * was pushed there (0..1, into `out`). Each blow moves what's near it along itself,
+ * less the further off: a hollow where it struck, and something thin bent through.
+ */
+function pushedFrom(pushes: Push[], x: number, y: number, out: V2): number {
+  let sx = x;
+  let sy = y;
+  let k = 0;
+  // (twice: where it came from is found from where it is, by guessing and guessing again)
+  for (let pass = 0; pass < 2; pass++) {
+    let mx = 0;
+    let my = 0;
+    k = 0;
+    for (const q of pushes) {
+      const f = reach(q, sx, sy);
+      mx += q.dx * q.depth * f;
+      my += q.dy * q.depth * f;
+      k += f;
+    }
+    sx = x - mx;
+    sy = y - my;
+  }
+  out.x = sx;
+  out.y = sy;
+  return Math.min(1, k);
+}
+
+/** A blow as a push on `p`'s picture: struck at `at` (world), going `dir`, turned to go into the part (towards (cx, cy), its middle in px). */
+function pushOf(p: Part, at: V2 | undefined, dir: V2 | undefined, cx: number, cy: number, size: number, depth: number, r: number): Push {
+  let x: number;
+  let y: number;
+  let dx = 0;
+  let dy = 0;
+  if (at) {
+    const a = p.worldToPixelF(at.x, at.y);
+    x = a.x;
+    y = a.y;
+    if (dir) {
+      const q = p.worldToPixelF(at.x + dir.x, at.y + dir.y);
+      dx = q.x - a.x;
+      dy = q.y - a.y;
+    }
+    // (inwards, whichever way the blow's direction was told)
+    const inX = cx - x;
+    const inY = cy - y;
+    if (!dx && !dy) (dx = inX), (dy = inY);
+    else if (dx * inX + dy * inY < 0) (dx = -dx), (dy = -dy);
+  } else {
+    // (not struck anywhere: from some side of it)
+    const a = Math.random() * Math.PI * 2;
+    dx = Math.cos(a);
+    dy = Math.sin(a);
+    x = cx - dx * size * 0.55;
+    y = cy - dy * size * 0.55;
+  }
+  const l = Math.hypot(dx, dy);
+  if (l < 1e-6) (dx = 0), (dy = 1);
+  else (dx /= l), (dy /= l);
+  return { x, y, dx, dy, depth, r };
+}
+
+/**
+ * A part of steel or sheet metal bent out of shape by the blow that broke it, in one
+ * piece (see entities/Debris): pushed in where it was struck, a box's side staved in, a
+ * beam bent, and crumpled a little elsewhere the harder the blow. Steel doesn't fall
+ * into pieces when it's hit: it used to break into three triangles. Hit on till that
+ * gives way too, or caught in a blast, it's torn (see fracture()). The piece, or null if
+ * it can't be bent in one (too big for a piece, too little of it): the part's the
+ * caller's to take away.
+ */
+export function crumple(game: Game, p: Part, b: Break = {}): Debris | null {
+  if (p.destroyed) return null;
+  const w = p.w;
+  const h = p.h;
+  if (w > BEND_SIDE || h > BEND_SIDE) return null;
+  let n = 0;
+  let cx = 0;
+  let cy = 0;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (!p.solidAt(x, y)) continue;
+      n++;
+      cx += x + 0.5;
+      cy += y + 0.5;
+    }
+  }
+  if (n < PIECE_MIN * 4) return null;
+  cx /= n;
+  cy /= n;
+  const force = Math.max(0, Math.min(2, b.force ?? 0.5));
+  const size = Math.sqrt(n);
+  const depth = Math.max(2, Math.min(14, size * (0.12 + 0.12 * force)));
+  const pushes = [pushOf(p, b.at, b.dir, cx, cy, size, depth, Math.max(6, Math.min(70, size * 0.85)))];
+  // (crumpled elsewhere too, the harder it was hit)
+  for (let i = force >= 0.9 ? 2 : 1; i > 0; i--) pushes.push(pushOf(p, undefined, undefined, cx, cy, size, depth * (0.3 + Math.random() * 0.3), Math.max(4, size * (0.4 + Math.random() * 0.25))));
+  let pad = 1;
+  for (const q of pushes) pad += Math.ceil(q.depth);
+  const aw = w + pad * 2;
+  const ah = h + pad * 2;
+  const px = new Int32Array(aw * ah).fill(-1);
+  const from = { x: 0, y: 0 };
+  let x0 = aw;
+  let y0 = ah;
+  let x1 = -1;
+  let y1 = -1;
+  for (let y = 0; y < ah; y++) {
+    for (let x = 0; x < aw; x++) {
+      const k = pushedFrom(pushes, x - pad + 0.5, y - pad + 0.5, from);
+      const sx = Math.floor(from.x);
+      const sy = Math.floor(from.y);
+      if (sx < 0 || sy < 0 || sx >= w || sy >= h || !p.solidAt(sx, sy)) continue;
+      // (darker in the hollow, a bright crease round it)
+      const ring = Math.exp(-(((k - 0.35) / 0.12) ** 2));
+      px[y * aw + x] = shade(p.colorAt(sx, sy), 1 - 0.32 * k + 0.14 * ring);
+      x0 = Math.min(x0, x);
+      x1 = Math.max(x1, x);
+      y0 = Math.min(y0, y);
+      y1 = Math.max(y1, y);
+    }
+  }
+  if (x1 < x0) return null;
+  const art = new PixelArt(x1 - x0 + 1, y1 - y0 + 1);
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (px[y * aw + x] >= 0) art.set(x - x0, y - y0, px[y * aw + x]);
+  const piece = pieceOf(game, p, art, x0 - pad, y0 - pad, debrisMat(p.mat), b.from ?? ++breaks);
+  if (!piece) return null;
+  // (on as it was going: a blast's push, or the blow's, is in the body already)
+  const lv = p.body.linvel();
+  const vl = Math.hypot(lv.x, lv.y);
+  const keep = vl > KEEP_MAX ? KEEP_MAX / vl : 1;
+  piece.e.setVelocity(lv.x * keep, lv.y * keep, Math.max(-25, Math.min(25, p.body.angvel())));
+  if (b.at) game.particles.sparks(b.at.x, b.at.y, 0, 0.5, 3 + Math.round(force * 4), 3);
+  return piece.e;
+}
+
+/**
+ * A knock's dent in a part that bends (see Prop.knock()): its pixels pushed `depth` px in
+ * where it was struck, the hollow darker. Its picture's own size is kept (nothing
+ * bulges out the far side), and its shapes: a dent's a pixel or two. Past DENT_MOST of
+ * it dented away, a knock only marks it.
+ */
+export function dent(p: Part, at: V2, dir: V2 | undefined, depth: number): void {
+  if (p.destroyed || !(depth > 0)) return;
+  const w = p.w;
+  const h = p.h;
+  const r = Math.max(4, Math.min(10, depth * 3.5));
+  const q = pushOf(p, at, dir, w / 2, h / 2, Math.min(w, h), depth, r);
+  const room = p.lost() < DENT_MOST;
+  const x0 = Math.max(0, Math.floor(q.x - r - depth));
+  const x1 = Math.min(w - 1, Math.ceil(q.x + r + depth));
+  const y0 = Math.max(0, Math.floor(q.y - r - depth));
+  const y1 = Math.min(h - 1, Math.ceil(q.y + r + depth));
+  const from = { x: 0, y: 0 };
+  const gone: number[] = [];
+  const paint: number[] = [];
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      if (!p.solidAt(x, y)) continue;
+      const k = pushedFrom([q], x + 0.5, y + 0.5, from);
+      if (k <= 0) continue;
+      const sx = Math.floor(from.x);
+      const sy = Math.floor(from.y);
+      const there = sx >= 0 && sy >= 0 && sx < w && sy < h && p.solidAt(sx, sy);
+      if (room && !there) gone.push(x, y);
+      else paint.push(x, y, shade(room && there ? p.colorAt(sx, sy) : p.colorAt(x, y), 1 - 0.3 * k));
+    }
+  }
+  // (the colours read first, then painted: one pixel's new colour is another's old)
+  for (let i = 0; i < paint.length; i += 3) p.paintPixel(paint[i], paint[i + 1], paint[i + 2]);
+  if (gone.length) p.carve(gone);
+}
+
 /** The pieces of `p` (each its pixels and material) made things of their own, as fracture() says. */
 function piecesOf(game: Game, p: Part, lists: Bit[], b: Break, force: number, from: number): Debris[] {
-  const def = getItem('debris');
   const w = p.w;
   const mine = new Int32Array(w * p.h).fill(-1);
   lists.forEach(({ px }, k) => {
@@ -478,7 +867,6 @@ function piecesOf(game: Game, p: Part, lists: Bit[], b: Break, force: number, fr
   const solid = new Uint8Array(w * h);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (p.solidAt(x, y)) solid[y * w + x] = 1;
   const made: Debris[] = [];
-  const f = p.flip;
   // (flung apart by the break itself, and on as the part was going: a blast's push, read
   // from the body as it is now, is in that)
   const speed = 1 + Math.min(2, force) * (1.5 + p.mat.brittle * 2.5);
@@ -494,7 +882,7 @@ function piecesOf(game: Game, p: Part, lists: Bit[], b: Break, force: number, fr
   for (let k = 0; k < lists.length; k++) {
     const { px, mat } = lists[k];
     const n = px.length / 2;
-    if (n < PIECE_MIN || !def) {
+    if (n < PIECE_MIN) {
       bits(game, p, px, b);
       continue;
     }
@@ -530,16 +918,10 @@ function piecesOf(game: Game, p: Part, lists: Bit[], b: Break, force: number, fr
       const c = p.colorAt(x, y);
       art.set(x - x0, y - y0, torn ? edgeOf(c, mat) : c);
     }
-    // where it was: its middle, from the part's (as Part.pixelToLocal() has it)
-    const at = p.localToWorld((x0 + aw / 2 - w / 2 + p.spriteOffset.x) * f * PX, (p.h / 2 - y0 - ah / 2 + p.spriteOffset.y) * PX);
-    const e = game.spawn(def, at.x, at.y, { angle: p.bodyAngle, flip: f === -1, config: debrisConfig(art, mat, from || undefined) }) as Debris | null;
-    if (!e) continue;
+    const piece = pieceOf(game, p, art, x0, y0, mat, from);
+    if (!piece) continue;
+    const { e, at } = piece;
     made.push(e);
-    const q = e.main;
-    q.charred = p.charred;
-    q.oil = p.oil;
-    if (p.temp !== q.temp) game.heat.set(q, p.temp);
-    if (p.burning > 0.1) game.fire.ignite(q, p.burning * 0.8);
     // as the part went, spun as it spun, flung out from the blow and along it
     const rx = at.x - origin.x;
     const ry = at.y - origin.y;

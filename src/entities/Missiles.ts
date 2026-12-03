@@ -219,6 +219,12 @@ export class Missile extends Entity {
   private cleared = false;
   /** How far on (m, across) it goes through its own side it was fired past (see launch()). */
   private passD = 0;
+  /**
+   * How far (m) from where it was fired it counts as clear of what fired it, and can hit that
+   * like anything else (see CLEAR). An aircraft sets its own length: fired from under the belly,
+   * a missile was "clear" 2.5 m on, still under the fuselage, and went off against the nose gear.
+   */
+  clearD = CLEAR;
   /** That side, whose soldiers' bullets don't meet it (see Passing). */
   firedFor: string | null = null;
   private tail: V2 | null = null;
@@ -339,7 +345,7 @@ export class Missile extends Entity {
     }
     // clear of what fired it (and past its own side), it can come down on it like on anything else (but its salvo)
     const passing = !!this.start && this.age < PASS_MOST && Math.abs(p.x - this.start.x) < this.passD;
-    if (!this.cleared && !passing && (!this.start || this.age > 2 || this.outFrom() > CLEAR)) {
+    if (!this.cleared && !passing && (!this.start || this.age > 2 || this.outFrom() > this.clearD)) {
       this.cleared = true;
       p.setNoCollide(this.salvo?.others(this) ?? null);
     }
@@ -763,11 +769,28 @@ export class Missile extends Entity {
     if (g.kind === 'target') x.at = [g.at.x, g.at.y];
     if (g.kind === 'cursor' && g.by !== 1) x.by = g.by;
     if (g.kind === 'cursor' && g.off) x.off = [g.off.x, g.off.y];
+    // (not yet clear of what fired it: where it left from, as an offset from where it is (a
+    // copy's put elsewhere), how far it goes through its side, and where it was on its launcher;
+    // what it passes, and that launcher, are in serializeLinks())
+    const p = this.main;
+    if (!this.cleared && this.start) {
+      x.from = [this.start.x - p.x, this.start.y - p.y, this.passD];
+      if (this.clearD !== CLEAR) x.clearD = Math.round(this.clearD * 10) / 10;
+      if (this.fromPart && !this.fromPart.destroyed) x.fromOff = [this.fromOff.x, this.fromOff.y];
+    }
     return x;
   }
 
   protected restoreExtra(x: Record<string, unknown>): void {
     if (typeof x.age === 'number') this.age = x.age;
+    const f = x.from as number[] | undefined;
+    if (Array.isArray(f) && f.length === 3 && f.every(Number.isFinite)) {
+      this.start = { x: this.main.x + f[0], y: this.main.y + f[1] };
+      this.passD = clamp(f[2], 0, 100);
+      if (typeof x.clearD === 'number' && Number.isFinite(x.clearD)) this.clearD = clamp(x.clearD, CLEAR, 100);
+    }
+    const fo = x.fromOff as number[] | undefined;
+    if (Array.isArray(fo) && fo.length === 2 && fo.every(Number.isFinite)) this.fromOff = { x: fo[0], y: fo[1] };
     this.cold = !!x.cold;
     this.heatSeek = x.heat === true;
     const phase = PHASES.find((k) => k === x.phase) ?? 'coast';
@@ -796,6 +819,19 @@ export class Missile extends Entity {
     if (mates.length) out.salvo = mates;
     const radar = g.kind === 'radar' && g.radar instanceof Entity && !g.radar.destroyed ? ref(g.radar) : -1;
     if (radar >= 0) out.radar = radar;
+    // not yet clear of what fired it: what it still passes through (its salvo apart), and the part of its launcher it left from
+    if (!this.cleared && this.start) {
+      const own = new Set<number>();
+      for (const q of this.main.noCollide ?? []) {
+        if (q.destroyed || q.entity === this || this.salvo?.missiles.includes(q.entity as Missile)) continue;
+        const k = ref(q.entity);
+        if (k >= 0) own.add(k);
+      }
+      if (own.size) out.passes = [...own];
+      const fp = this.fromPart;
+      const li = fp && !fp.destroyed ? ref(fp.entity) : -1;
+      if (fp && li >= 0) out.launcher = [li, fp.entity.parts.indexOf(fp)];
+    }
     return Object.keys(out).length ? out : undefined;
   }
 
@@ -809,6 +845,21 @@ export class Missile extends Entity {
         if (!s.missiles.includes(m)) s.missiles.push(m);
       }
       this.main.setNoCollide(s.others(this));
+    }
+    // (still passing what fired it: kept clear of it as launch() had it, or a load set it off in its launcher)
+    if (Array.isArray(links.passes)) {
+      const own = links.passes.flatMap((k) => {
+        const e = typeof k === 'number' ? get(k) : undefined;
+        return e && !e.destroyed ? e.parts.filter((q) => !q.destroyed) : [];
+      });
+      if (own.length) this.main.setNoCollide([...own, ...(this.salvo?.others(this) ?? [])]);
+    }
+    const l = links.launcher as number[] | undefined;
+    const from = Array.isArray(l) && typeof l[0] === 'number' && typeof l[1] === 'number' ? get(l[0]) : undefined;
+    const fp = from && !from.destroyed ? from.parts[l![1]] : undefined;
+    if (fp && !fp.destroyed) {
+      this.fromPart = fp;
+      this.launcher = from!;
     }
     const g = this.guide;
     if (g.kind === 'radar' && typeof links.radar === 'number') {

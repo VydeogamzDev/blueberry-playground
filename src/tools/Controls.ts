@@ -2138,7 +2138,12 @@ export class Controls {
     const l = r.part.worldToLocal(this.wx, this.wy);
     let w = r.hx ? (r.hx * l.x) / PX + r.w0 / 2 : r.w0;
     let h = r.hy ? (r.hy * l.y) / PX + r.h0 / 2 : r.h0;
-    if (keep && r.hx && r.hy) {
+    if ((r.e as Entity & { keepsShape?: boolean }).keepsShape) {
+      // (something round: the same times bigger both ways, from a side's handle too)
+      const k = r.hx && r.hy ? Math.max(w / r.w0, h / r.h0) : r.hx ? w / r.w0 : h / r.h0;
+      w = r.w0 * k;
+      h = r.h0 * k;
+    } else if (keep && r.hx && r.hy) {
       const k = Math.max(w / r.w0, h / r.h0);
       w = r.w0 * k;
       h = r.h0 * k;
@@ -2543,9 +2548,20 @@ export class Controls {
   }
 
   /** The touch screen's drive, aim and turn buttons: held as the keys are (see steer()). */
-  holdDrive(id: 'driveLeft' | 'driveRight' | 'aimUp' | 'aimDown' | 'turnLeft' | 'turnRight', on: boolean): void {
+  holdDrive(id: 'driveLeft' | 'driveRight' | 'aimUp' | 'aimDown' | 'turnLeft' | 'turnRight' | 'pilotFire', on: boolean): void {
     if (on) this.held.add(id);
     else this.held.delete(id);
+  }
+
+  /** What the touch screen's pilot bar offers for the aircraft selected (see Aircraft.orders()): nothing with none. */
+  pilotOrders(): { cmds: PilotCommand[]; gun: boolean } {
+    const a = this.grab ? undefined : this.aircraft()[0];
+    return a ? a.orders() : { cmds: [], gun: false };
+  }
+
+  /** A pilot's order from a touch button (as its key gives it: see pilotOrder()). */
+  pilotTouch(cmd: PilotCommand): void {
+    this.pilotOrder(cmd);
   }
 
   /** What the selection has for the drive buttons: a vehicle to drive (or a build to fly), a tank to aim (or a throttle), something to turn. */

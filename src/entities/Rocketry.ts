@@ -57,8 +57,9 @@ export class FuelTank extends Prop implements FuelStore {
 
   constructor(game: Game, def: ItemDef, cfg: PropConfig, capacity: number, x: number, y: number, opts: SpawnOptions) {
     super(game, def, cfg, x, y, opts);
-    this.capacity = capacity;
-    this.fuel = capacity;
+    // (a tank made bigger or smaller holds that much more or less: see ItemDef.scaled)
+    this.capacity = capacity * this.sizeScale;
+    this.fuel = this.capacity;
     this.activatable = false;
     this.weigh(true);
   }
@@ -420,13 +421,22 @@ export class Canopy extends Prop {
   }
 
   protected serializeExtra(): Record<string, unknown> {
-    return { inflate: this.inflate, torn: this.torn, cut: this.cut };
+    const x: Record<string, unknown> = { inflate: this.inflate, torn: this.torn, cut: this.cut };
+    // (how long it's drifted cut away, in whole seconds: a guest's copy isn't sent anew every step)
+    if (this.cut) x.cutT = Math.floor(this.cutT);
+    return x;
   }
 
   protected restoreExtra(x: Record<string, unknown>): void {
     this.inflate = num(x.inflate, 0, 1, 1);
     this.cut = !!x.cut;
-    if (x.torn) this.tear();
+    this.cutT = this.cut ? num(x.cutT, 0, CUT_LAST, 0) : 0;
+    // Torn: a guest's copy sees it tear (the sound, the shreds); a load or an undo only
+    // keeps it torn (its holes are in the paint saved with it), or each one tore it again.
+    if (x.torn && !this.torn) {
+      if (this.game.net?.guest) this.tear();
+      else this.torn = true;
+    }
   }
 }
 

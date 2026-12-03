@@ -7,6 +7,9 @@
  *   npm test -- --nosimd     on the plain build of Rapier (browsers without WebAssembly SIMD)
  *   npm test -- --threads=0  on Rapier's SIMD build stepping on this thread alone (=N: on N
  *                            worker threads; by default as many as the game picks)
+ *   npm test -- --minutes=60 how long the tests may take in all (15 unless set: the whole suite
+ *                            needs more on the few processors a test browser is kept to, see
+ *                            browser.mjs)
  *   npm test -- --standalone on the one-file page instead (build it first: npm run standalone)
  *   npm run bench            time crowded scenes instead (npm run bench -- pile: one scene)
  *   npm run bench -- --live  run 100 people in real time on the graphics card, frames held to
@@ -27,6 +30,7 @@ const hz = Number(args.find((a) => a.startsWith('--hz='))?.slice(5) ?? 60);
 const mixMode = args.includes('--mix');
 const wavMode = args.includes('--wav');
 const filter = args.find((a) => !a.startsWith('--')) ?? '';
+const minutes = Math.max(1, Number(args.find((a) => a.startsWith('--minutes='))?.slice(10)) || 15);
 const threads = args.find((a) => a.startsWith('--threads='))?.slice(10);
 const query = [args.includes('--nosimd') && 'nosimd', threads !== undefined && `threads=${threads}`].filter(Boolean).join('&') || undefined;
 const file = args.includes('--standalone') ? 'dist-standalone/Blueberry Playground.html' : undefined;
@@ -96,7 +100,7 @@ try {
   } else {
     console.log(`Running self-tests${filter ? ` matching "${filter}"` : ''} in ${page.browser} (headless, ${await evaluate('bp.rapierBuild')} Rapier${file ? ', the standalone page' : ''})...\n`);
     const t0 = Date.now();
-    const results = JSON.parse(await evaluate(`bp.selftest(${JSON.stringify(filter)}).then((r) => JSON.stringify(r))`, 15 * 60 * 1000));
+    const results = JSON.parse(await evaluate(`bp.selftest(${JSON.stringify(filter)}).then((r) => JSON.stringify(r))`, minutes * 60 * 1000));
     let failed = 0;
     for (const r of results) {
       if (!r.pass) failed++;

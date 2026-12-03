@@ -19,6 +19,30 @@ import type { Passing } from './Tank';
 
 /** Stuck on, it touches nothing (it would only snag on what's round it). */
 const NO_CONTACTS = groups(GROUP.NOCOLLIDE, 0);
+
+/**
+ * What a round in flight still passes through (the launcher, who holds it, their side
+ * in the way: see LauncherRound.launch()), by snapshot index: a save, an undo or a copy
+ * keeps it clear of them, or it went off in its own launcher's face.
+ */
+function passedRefs(p: Part, ref: (e: Entity) => number): number[] {
+  const out = new Set<number>();
+  for (const q of p.noCollide ?? []) {
+    if (q.destroyed || q.entity === p.entity) continue;
+    const i = ref(q.entity);
+    if (i >= 0) out.add(i);
+  }
+  return [...out];
+}
+
+/** Their parts again (see passedRefs()). */
+function passedParts(v: unknown, get: (i: number) => Entity | undefined): Part[] {
+  if (!Array.isArray(v)) return [];
+  return v.flatMap((i) => {
+    const e = typeof i === 'number' ? get(i) : undefined;
+    return e && !e.destroyed ? e.parts.filter((q) => !q.destroyed) : [];
+  });
+}
 /** Seconds after leaving someone's hand before it can stick to anything (not to the hand that threw it). */
 const THROWN = 0.35;
 
@@ -495,12 +519,32 @@ export class LauncherRound extends Entity {
 
   protected serializeExtra(): Record<string, unknown> {
     const { power, radius, damage, shrapnel } = this.blast;
-    return { mode: this.mode, age: Math.round(this.age * 10) / 10, armed: this.armed, flying: this.flying, blast: { power, radius, damage, shrapnel } };
+    const x: Record<string, unknown> = { mode: this.mode, age: Math.round(this.age * 10) / 10, armed: this.armed, flying: this.flying, blast: { power, radius, damage, shrapnel } };
+    // (still passing what fired it: where it left from, as an offset from where it is (a copy's
+    // put elsewhere), and how far it goes through its side; what it passes is in serializeLinks())
+    const p = this.main;
+    if (this.start && (p.noCollide || !this.armed)) x.from = [this.start.x - p.x, this.start.y - p.y, this.passD];
+    return x;
+  }
+
+  serializeLinks(ref: (e: Entity) => number): Record<string, unknown> | undefined {
+    const own = passedRefs(this.main, ref);
+    return own.length ? { passes: own } : undefined;
+  }
+
+  restoreLinks(links: Record<string, unknown>, get: (i: number) => Entity | undefined): void {
+    const own = passedParts(links.passes, get);
+    if (own.length) this.main.setNoCollide(own);
   }
 
   protected restoreExtra(x: Record<string, unknown>): void {
     this.mode = x.mode === 'timed' ? 'timed' : 'impact';
     if (typeof x.age === 'number') this.age = x.age;
+    const f = x.from as number[] | undefined;
+    if (Array.isArray(f) && f.length === 3 && f.every(Number.isFinite)) {
+      this.start = { x: this.main.x + f[0], y: this.main.y + f[1] };
+      this.passD = clamp(f[2], 0, 100);
+    }
     this.armed = x.armed === true;
     this.flying = x.flying === true;
     const b = x.blast as Partial<ExplosionOpts> | undefined;

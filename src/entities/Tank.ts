@@ -427,12 +427,16 @@ export class Tank extends Car {
   protected serializeExtra(): Record<string, unknown> {
     const x: Record<string, unknown> = { ...super.serializeExtra(), elevation: this.elevation, aim: this.aim };
     if (this.team) x.team = this.team;
+    // still reloading: the time left goes too, or a load gives a shot at once (to a tenth,
+    // rounded up: a guest's copy isn't sent anew every step of the reload)
+    if (this.cooldown > 0) x.cooldown = Math.ceil(this.cooldown * 10) / 10;
     return x;
   }
 
   protected restoreExtra(x: Record<string, unknown>): void {
     super.restoreExtra(x);
     const [lo, hi] = this.gun.limits;
+    this.cooldown = typeof x.cooldown === 'number' && Number.isFinite(x.cooldown) ? clamp(x.cooldown, 0, this.gun.reload) : 0;
     if (typeof x.elevation === 'number') this.elevation = clamp(x.elevation, lo, hi);
     this.aim = typeof x.aim === 'number' ? clamp(x.aim, lo, hi) : this.elevation;
     this.lockBarrel();

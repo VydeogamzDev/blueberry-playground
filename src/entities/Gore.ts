@@ -118,8 +118,12 @@ export function artOf(cfg: PixelsConfig): PixelArt {
   return a;
 }
 
-/** Its collider: the convex hull of its pixels (from its middle, y up), counter-clockwise. */
-export function hullOf(art: PixelArt, most = Infinity): ShapeSpec & { kind: 'poly' } {
+/**
+ * Its collider: the convex hull of its pixels (from its middle, y up), counter-clockwise.
+ * With `cols`, of the pixels in those columns only (first and last): a slice of it (see
+ * Debris's shapes), still from the whole picture's middle.
+ */
+export function hullOf(art: PixelArt, most = Infinity, cols?: [number, number]): ShapeSpec & { kind: 'poly' } {
   // (of each row's first and last pixels' corners: those between are inside it)
   // Each corner is one number, x then y (in half pixels, made positive), sorted by
   // x then y as a typed array sorts numbers: pairs sorted with a comparison were a
@@ -129,7 +133,7 @@ export function hullOf(art: PixelArt, most = Infinity): ShapeSpec & { kind: 'pol
   for (let y = 0; y < art.h; y++) {
     let x0 = -1;
     let x1 = -1;
-    for (let x = 0; x < art.w; x++) {
+    for (let x = cols ? cols[0] : 0; x <= (cols ? cols[1] : art.w - 1); x++) {
       if (art.px[y * art.w + x] === CLEAR) continue;
       if (x0 < 0) x0 = x;
       x1 = x;

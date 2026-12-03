@@ -6,7 +6,7 @@ import { PX } from '../engine/constants';
 import { artOf, hullOf, pixelsConfig, readPixels, type PixelsConfig } from './Gore';
 import type { Game } from '../world/Game';
 import type { EntityConfig, EntityState, ImpactInfo, ItemDef, SpawnOptions } from '../world/types';
-import type { Part } from '../world/Part';
+import type { Part, ShapeSpec } from '../world/Part';
 import type { V2 } from '../engine/math';
 import { instantiate } from '../world/Snapshot';
 
@@ -228,6 +228,38 @@ export function debrisCount(game: Game): number {
   return piecesIn.get(game)?.length ?? 0;
 }
 
+/** The fewest pixels of a piece whose bends are looked for (see shapesOf()). */
+const BENT_MIN = 150;
+/** How much bigger than the piece its hull must be for it to count as bent: a quarter of it air. */
+const BENT = 1.25;
+
+/**
+ * A piece's shapes: its hull with a few corners (it tumbles to a stop, as a broken piece
+ * does, rather than rolling off like a wheel; a tiny one, a shard or a chip, with six
+ * about as round as a pebble, rolled on and on). One whose hull is a good part air, a
+ * beam bent in the middle or a box staved in, gets a hull for each stretch of its
+ * length: with one over all of it, a bent beam lay on its bend with both ends in the air.
+ */
+function shapesOf(art: PixelArt, n: number): ShapeSpec[] {
+  const whole = hullOf(art, n < 40 ? 4 : 6);
+  if (n < BENT_MIN || art.w < art.h * 1.5) return [whole];
+  const full = hullOf(art).pts;
+  let area = 0;
+  for (let i = 0; i < full.length; i++) {
+    const a = full[i];
+    const b = full[(i + 1) % full.length];
+    area += a[0] * b[1] - b[0] * a[1];
+  }
+  if (Math.abs(area) / 2 < n * BENT) return [whole];
+  const k = clamp(Math.round(art.w / 20), 2, 5);
+  const out: ShapeSpec[] = [];
+  for (let i = 0; i < k; i++) {
+    const s = hullOf(art, 6, [Math.floor((i * art.w) / k), Math.floor(((i + 1) * art.w) / k) - 1]);
+    if (s.pts.length >= 3) out.push(s);
+  }
+  return out.length ? out : [whole];
+}
+
 function debrisProp(cfg: DebrisConfig): PropConfig {
   const art = artOf(cfg);
   const mat = DEBRIS_MATS[cfg.mat] ?? MAT.metal;
@@ -237,9 +269,7 @@ function debrisProp(cfg: DebrisConfig): PropConfig {
   return {
     art: () => art,
     material: mat,
-    // (a few corners: it tumbles to a stop, as a broken piece does, rather than rolling off like a wheel;
-    // a tiny one, a shard or a chip, with six about as round as a pebble, rolled on and on)
-    shapes: [hullOf(art, n < 40 ? 4 : 6)],
+    shapes: shapesOf(art, n),
     ownTexture: true,
     // (small, quick bits: a thin shard mustn't tunnel through the floor)
     ccd: n < 400,

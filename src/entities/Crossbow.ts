@@ -255,6 +255,30 @@ export class Crossbow extends Firearm {
 type BoltState = 'loose' | 'flying' | 'stuck';
 
 /**
+ * What a bolt in flight still passes through (the crossbow, who holds it, their side in
+ * the way: see Bolt.launch()), by snapshot index: a save, an undo or a copy keeps it
+ * clear of them, or it stuck in whoever loosed it.
+ */
+function passedRefs(p: Part, ref: (e: Entity) => number): number[] {
+  const out = new Set<number>();
+  for (const q of p.noCollide ?? []) {
+    if (q.destroyed || q.entity === p.entity) continue;
+    const i = ref(q.entity);
+    if (i >= 0) out.add(i);
+  }
+  return [...out];
+}
+
+/** Their parts again (see passedRefs()). */
+function passedParts(v: unknown, get: (i: number) => Entity | undefined): Part[] {
+  if (!Array.isArray(v)) return [];
+  return v.flatMap((i) => {
+    const e = typeof i === 'number' ? get(i) : undefined;
+    return e && !e.destroyed ? e.parts.filter((q) => !q.destroyed) : [];
+  });
+}
+
+/**
  * A crossbow bolt. Loosed, it flies nose first under gravity; meeting flesh or
  * wood point first and fast, it sinks in (welded to the part it hit, so it
  * moves with it) and hurts it as a bullet would, with what its kind adds:
@@ -644,6 +668,10 @@ export class Bolt extends Prop {
   }
 
   serializeLinks(ref: (e: Entity) => number): Record<string, unknown> | undefined {
+    if (this.state === 'flying') {
+      const own = passedRefs(this.main, ref);
+      return own.length ? { passes: own } : undefined;
+    }
     const q = this.target;
     if (this.state !== 'stuck' || !q) return undefined;
     const i = ref(q.entity);
@@ -651,6 +679,10 @@ export class Bolt extends Prop {
   }
 
   restoreLinks(links: Record<string, unknown>, get: (i: number) => Entity | undefined): void {
+    if (this.state === 'flying') {
+      const own = passedParts(links.passes, get);
+      if (own.length) this.main.setNoCollide(own);
+    }
     const s = links.stuck as [number, number, number] | undefined;
     if (!Array.isArray(s)) return;
     const q = get(s[0])?.parts[s[1]];
@@ -662,6 +694,10 @@ export class Bolt extends Prop {
     // (always something: a guest's copy learns from the change that it's come loose)
     const x: Record<string, unknown> = { state: this.state };
     if (this.state === 'flying') x.age = this.age;
+    // (still passing what loosed it: where it left from, as an offset from where it is (a copy's
+    // put elsewhere), and how far it goes through its side; what it passes is in serializeLinks())
+    const p = this.main;
+    if (this.state === 'flying' && this.start && p.noCollide) x.from = [this.start.x - p.x, this.start.y - p.y, this.passD];
     if (this.power !== BOLT_DAMAGE) x.power = this.power;
     if (this.cut) x.cut = this.cut;
     return x;
@@ -672,6 +708,11 @@ export class Bolt extends Prop {
     if (x.state === 'flying') {
       this.state = 'flying';
       this.age = typeof x.age === 'number' ? x.age : 0;
+      const f = x.from as number[] | undefined;
+      if (Array.isArray(f) && f.length === 3 && f.every(Number.isFinite)) {
+        this.start = { x: this.main.x + f[0], y: this.main.y + f[1] };
+        this.passD = clamp(f[2], 0, 100);
+      }
     }
     this.setCut(typeof x.cut === 'number' ? Math.round(x.cut) : 0);
   }

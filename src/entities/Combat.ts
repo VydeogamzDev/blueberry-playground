@@ -103,11 +103,14 @@ export class HeatSeekerPod extends Prop implements PilotWeapon {
   }
 
   protected serializeExtra(): Record<string, unknown> {
-    return { rounds: this.rounds };
+    // Loading the next missile, the time left goes too, or a load refills the pod at once
+    // (to a tenth, rounded up: a guest's copy isn't sent anew every step of the reload).
+    return this.rounds < POD.rounds ? { rounds: this.rounds, reloadT: Math.ceil(this.reloadT * 10) / 10 } : { rounds: this.rounds };
   }
 
   protected restoreExtra(x: Record<string, unknown>): void {
     if (typeof x.rounds === 'number' && Number.isFinite(x.rounds)) this.rounds = Math.max(0, Math.min(POD.rounds, Math.round(x.rounds)));
+    if (typeof x.reloadT === 'number' && Number.isFinite(x.reloadT)) this.reloadT = Math.max(0, Math.min(POD.reload, x.reloadT));
   }
 }
 

@@ -260,7 +260,9 @@ export class Explosive extends Item {
   protected restoreExtra(x: Record<string, unknown>): void {
     if (x.armed) {
       this.armed = true;
-      this.timer = Number(x.timer) || this.blast.fuse;
+      // (finite, and no longer than its fuse (or a fire's 1.2 s: see preStep()): from a save edited by hand, Infinity never went off)
+      const t = Number(x.timer);
+      this.timer = Number.isFinite(t) && t > 0 ? Math.min(t, Math.max(this.blast.fuse, 1.2)) : this.blast.fuse;
       if (this.blast.pulled) this.main.setArt(this.blast.pulled());
     }
   }

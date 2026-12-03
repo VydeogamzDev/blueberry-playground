@@ -26,6 +26,56 @@ const candidates = [
 ].filter(Boolean);
 
 /**
+ * How many of the PC's logical processors a test browser may use (BP_TEST_CORES, 4 unless
+ * set): never all of them. A headless run draws in software, on as many threads as there
+ * are processors, and has frozen the PC it ran on.
+ */
+const CORES = Math.max(1, Math.round(Number(process.env.BP_TEST_CORES) || 4));
+
+/**
+ * Keeps a test browser and every process it starts on CORES processors at below-normal
+ * priority, for as long as it runs (Windows). Setting this once on the browser isn't
+ * enough: Chrome starts its GPU process, the one that does the software drawing, at
+ * above-normal priority on every processor whatever its own limits are (measured: 7 of
+ * 12 processors busy for a whole run). So a watcher looks the tree over, often while the
+ * browser starts and every few seconds after (the GPU process is started again if it
+ * dies). It never widens what this process was given: of the processors this one may use,
+ * the last CORES; and idle priority stays idle.
+ */
+export function confineTree(pid) {
+  if (process.platform !== 'win32' || !pid) return null;
+  const script = [
+    `$root = ${pid}; $me = ${process.pid}; $cores = ${CORES}`,
+    '$mine = Get-Process -Id $me',
+    '$own = [int64]$mine.ProcessorAffinity',
+    "$prio = if ($mine.PriorityClass -eq 'Idle') { 'Idle' } else { 'BelowNormal' }",
+    '$mask = [int64]0; $n = 0',
+    'for ($i = 62; $i -ge 0 -and $n -lt $cores; $i--) { $b = [int64]1 -shl $i; if ($own -band $b) { $mask = $mask -bor $b; $n++ } }',
+    '$turn = 0',
+    'while (Get-Process -Id $root -ErrorAction SilentlyContinue) {',
+    '  $all = Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId',
+    '  $ids = New-Object System.Collections.Generic.HashSet[int]',
+    '  [void]$ids.Add($root)',
+    '  do { $grew = $false; foreach ($p in $all) { if ($ids.Contains([int]$p.ParentProcessId) -and $ids.Add([int]$p.ProcessId)) { $grew = $true } } } while ($grew)',
+    '  foreach ($id in $ids) {',
+    '    try {',
+    '      $p = Get-Process -Id $id -ErrorAction Stop',
+    '      if ([int64]$p.ProcessorAffinity -ne $mask) { $p.ProcessorAffinity = [IntPtr]$mask }',
+    '      if ($p.PriorityClass -ne $prio) { $p.PriorityClass = $prio }',
+    '    } catch {}',
+    '  }',
+    '  $turn++',
+    '  if ($turn -lt 20) { Start-Sleep -Milliseconds 250 } else { Start-Sleep -Seconds 4 }',
+    '}',
+  ].join('\n');
+  // (encoded: a script of several lines with quotes in it doesn't survive a command line otherwise)
+  const w = spawn('powershell', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { stdio: 'ignore', windowsHide: true });
+  w.on('error', () => {});
+  w.unref();
+  return w;
+}
+
+/**
  * requestAnimationFrame held to a display refreshing `hz` times a second: a
  * frame that overruns waits for the next refresh, as in a browser on a screen.
  * (Headless Chrome otherwise runs frames as fast as it can.)
@@ -77,6 +127,7 @@ export async function openGame(opts = {}) {
     '--no-default-browser-check', ...(opts.gpu ? ['--use-angle=default', '--enable-gpu', '--ignore-gpu-blocklist'] : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader']),
     '--autoplay-policy=no-user-gesture-required', `--window-size=${opts.width ?? 1280},${opts.height ?? 800}`, ...(opts.args ?? []), 'about:blank',
   ], { stdio: 'ignore' });
+  const watcher = confineTree(proc.pid);
   let ws;
   const exited = new Promise((res) => proc.once('exit', res));
   const close = async () => {
@@ -86,6 +137,9 @@ export async function openGame(opts = {}) {
     // (on Windows, the whole tree: a renderer stuck in a test outlived its browser and kept the profile)
     if (process.platform === 'win32' && proc.pid) spawnSync('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { stdio: 'ignore' });
     else proc.kill();
+    try {
+      watcher?.kill();
+    } catch {}
     await server?.close();
     // (its profile goes once the browser is gone: deleted while its helpers still hold files, it
     // failed quietly on Windows, and a day's runs left 1.5 GB of profiles behind in the temp folder)
