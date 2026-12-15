@@ -27,6 +27,7 @@ import { EditOverlay } from './EditOverlay';
 import { XRay } from './XRay';
 import { VitalsPanel } from './VitalsPanel';
 import { MapsPanel } from './MapsPanel';
+import { MapView } from './MapView';
 import { ArmyPanel } from './ArmyPanel';
 import { MainMenu } from './MainMenu';
 import { Tutorial } from './Tutorial';
@@ -203,6 +204,15 @@ export class UI implements UIBridge {
   private turnBtns: HTMLButtonElement[] = [];
   /** What's flown here (see systems/Piloting): its speed, height, climb and throttle. */
   private pilotHud!: HTMLDivElement;
+  /** The landing burn's line in the readout (see burnText()), and what it says. */
+  private pilotBurn!: HTMLSpanElement;
+  private burnShown = '';
+  /** When (game time) the readout last talked a landing down: just after, on the ground with the throttle open, it says to shut it. */
+  private landingAt = -Infinity;
+  /** The arrow at the screen's edge toward the target, when that's out of sight (see showTarget()). */
+  private navArrow!: HTMLDivElement;
+  /** The map of the planet (0.5.3: see MapView, toggleMap()). */
+  map!: MapView;
   private pilotText = '';
   private pilotBar!: HTMLDivElement;
   private pilotDash!: HTMLSpanElement;
@@ -864,8 +874,15 @@ export class UI implements UIBridge {
     const fuel = el('div', 'pilot-fuel hidden');
     this.pilotFuel = el('div', 'pilot-fuel-fill');
     fuel.appendChild(this.pilotFuel);
-    this.pilotHud.append(el('span', 'pilot-text'), bar, this.pilotDash, fuel, this.recorder.canvas);
+    this.pilotBurn = el('span', 'pilot-burn hidden');
+    this.pilotHud.append(el('span', 'pilot-text'), bar, this.pilotDash, this.pilotBurn, fuel, this.recorder.canvas);
+    // (under the readout, which is read over it)
+    this.map = new MapView(this.game, this.root, () => this.toggleMap());
+    this.map.enabled = store.getItem('blueberry-map') !== 'off';
     this.root.appendChild(this.pilotHud);
+    this.navArrow = el('div', 'nav-arrow hidden');
+    this.navArrow.append(el('span', 'nav-arrow-tip'), el('span', 'nav-arrow-text'));
+    this.root.appendChild(this.navArrow);
     // (the race line: see showRace())
     this.raceLine = el('div', 'race-line hidden');
     this.root.appendChild(this.raceLine);
@@ -933,6 +950,8 @@ export class UI implements UIBridge {
       const n = names[cmd];
       if (n) this.touchBtn(n[0], n[1], () => c.pilotTouch(cmd), undefined, bar);
     }
+    // (0.5.3: the map, which a keyboard has on M)
+    if (this.map?.enabled && this.game.map.world) this.touchBtn('Map', 'The map: the planet and your path round it', () => this.toggleMap(), undefined, bar);
   }
 
   setTouchMode(on: boolean): void {
@@ -1555,6 +1574,12 @@ export class UI implements UIBridge {
     row('Spawning', place);
     row('Show wires', check(true, (v) => (this.game.connections.showWires = v)));
     row('Show stats', check(true, (v) => (this.showStats = v)));
+    // (the map itself is made after this panel: its setting is read from where it's kept)
+    row('Map', check(store.getItem('blueberry-map') !== 'off', (v) => {
+      this.map.enabled = v;
+      store.setItem('blueberry-map', v ? 'on' : 'off');
+      if (!v) this.map.show(false);
+    }), 'On the World: the map key (M unless changed in Controls) shows the planet, the path of what you fly round it and where it comes down');
     row('Vitals of the selected person or animal', check(true, (v) => (this.vitals.forSelection = v)));
     row('Screen layout', this.layout.picker(() => this.editLayout()), 'Where the pieces of the interface go: switch between your layouts, or move, size and hide the pieces');
 
@@ -2125,11 +2150,84 @@ export class UI implements UIBridge {
     return this.ctx !== null;
   }
 
+  /** The map opened or closed (the map key, its ×, a touch screen's Map button). */
+  toggleMap(): void {
+    if (!this.map.enabled) {
+      this.toast('The map is turned off: Settings › Game › Map');
+      return;
+    }
+    if (!this.map.open && !this.game.map.world) {
+      this.toast('The map shows the World’s planet: this map has none (Maps, in the toolbar)');
+      return;
+    }
+    this.map.show(!this.map.open);
+  }
+
+  /**
+   * The target (0.5.3: see systems/Nav), out of sight: an arrow at the edge of the screen
+   * the way it lies, with its name and how far off it is from what's flown (or from the
+   * middle of the view).
+   */
+  private showTarget(): void {
+    const g = this.game;
+    const t = g.nav.targetAt();
+    const r = g.renderer;
+    const s = t ? r.worldToScreen(t.x, t.y) : null;
+    const M = 46;
+    // (the part of the screen the game shows in: the toybox covers a side of it)
+    const left = r.insetLeft;
+    const wide = r.viewWidth;
+    // (and under the tool bar along the top)
+    const TOP = 64;
+    const out = !!s && !this.map.open && (s.x < left + M || s.y < TOP || s.x > left + wide - M || s.y > r.height - M);
+    if (this.navArrow.classList.contains('hidden') !== !out) this.navArrow.classList.toggle('hidden', !out);
+    if (!out || !s || !t) return;
+    const cx = r.centerX;
+    const cy = r.height / 2;
+    const dx = s.x - cx;
+    const dy = s.y - cy;
+    // (where the line from the middle to it leaves what's shown, a margin in)
+    const k = Math.min((wide / 2 - M) / Math.max(1, Math.abs(dx)), (cy - (dy < 0 ? TOP : M)) / Math.max(1, Math.abs(dy)));
+    const from = g.piloting.mine && !g.piloting.mine.ref.destroyed ? g.piloting.mine.ref : null;
+    const d = from ? Math.hypot(t.x - from.x, t.y - from.y) : Math.hypot(t.x - r.camX, t.y - r.camY);
+    // (its words on the side there's room for: on the right of the screen, before the arrow)
+    const before = dx > 0;
+    if (this.navArrow.classList.contains('before') !== before) this.navArrow.classList.toggle('before', before);
+    this.navArrow.style.transform = `translate(${Math.round(cx + dx * k)}px, ${Math.round(cy + dy * k)}px)${before ? ' translateX(-100%)' : ''}`;
+    (this.navArrow.firstChild as HTMLElement).style.transform = `rotate(${Math.round((Math.atan2(dy, dx) * 180) / Math.PI)}deg)`;
+    const text = `${t.name} · ${altText(d)}`;
+    const label = this.navArrow.lastChild as HTMLElement;
+    if (label.textContent !== text) label.textContent = text;
+  }
+
   /** The readout of what's flown here (see Controls.pilotHud()): shown while something is. */
   private showPilot(): void {
     const hud = this.controls.pilotHud();
     if (this.pilotHud.classList.contains('hidden') !== !hud) this.pilotHud.classList.toggle('hidden', !hud);
     this.showPip(!!hud);
+    this.showTarget();
+    this.map.frame();
+    // (the keys that take the throttle to full and to none at once, named with the burn: not for fingers)
+    const k = (id: ActionId) => this.controls.bindings.label(id);
+    const shift = /shift/i.test(k('fast')) ? 'Shift' : k('fast');
+    const keys = !this.controls.touchMode && !!shift;
+    let burn = hud ? burnText(hud, keys ? `${shift} + ${k('aimUp') || 'W'}` : '') : null;
+    if (hud) {
+      // (set down with the throttle still open, it's light on its legs and slides off: said)
+      const t = this.game.time;
+      if (burn) this.landingAt = t;
+      else if (t - this.landingAt < 5 && t >= this.landingAt && !hud.land && hud.throttle > 0.05 && Math.abs(hud.climb) < 1.5) {
+        burn = { text: keys ? `DOWN: throttle off (${shift} + ${k('aimDown') || 'S'})` : 'DOWN: throttle off', urgent: false };
+        this.landingAt = t;
+      }
+    }
+    const burnKey = burn ? `${burn.text}|${burn.urgent}` : '';
+    if (burnKey !== this.burnShown) {
+      this.burnShown = burnKey;
+      this.pilotBurn.classList.toggle('hidden', !burn);
+      this.pilotBurn.classList.toggle('urgent', !!burn?.urgent);
+      this.pilotBurn.textContent = burn?.text ?? '';
+    }
     if (!hud) {
       this.showStrain(0);
       return;
@@ -2309,6 +2407,35 @@ export class UI implements UIBridge {
   }
 }
 
+/**
+ * The landing burn's line (0.5.3: see systems/Nav's Burn), for something falling toward
+ * the ground it will reach within a minute: how long till full throttle stops it just
+ * over the ground, then that it's now; and once its engines are running, the throttle
+ * that keeps it stopping there. Null with nothing to say.
+ */
+export function burnText(hud: PilotHud, jam = ''): { text: string; urgent: boolean } | null {
+  const b = hud.burn;
+  const land = hud.land;
+  if (!b || !land || land.t > 60) return null;
+  // (its engines running, it's told the throttle to hold all the way down, slow as it gets)
+  const on = hud.throttle > 0.05 && hud.running > 0;
+  if (hud.climb > (on ? 0.3 : -2)) return null;
+  const hit = b.hit !== undefined ? ` (hits at about ${Math.round(b.hit)} m/s)` : '';
+  if (b.state === 'weak') return null;
+  if (b.state === 'aim') return land.t < 25 ? { text: 'LANDING: point the engines down to stop the fall', urgent: land.t < 8 } : null;
+  if (b.state === 'nofuel') return { text: `LANDING: not enough fuel to stop${hit}`, urgent: true };
+  if (b.state === 'late') return { text: `FULL THROTTLE: too late to stop it all${hit}`, urgent: true };
+  // (its engines running: the throttle to hold from here)
+  if (on) {
+    if (b.state === 'now' || b.need >= 0.97) return { text: 'LANDING: FULL THROTTLE', urgent: true };
+    if (b.need > 0.03) return { text: `LANDING: hold the throttle near ${Math.round(b.need * 100)}%`, urgent: false };
+    // (high and slow: hovering down burns the fuel that a fall and a late burn don't)
+    return { text: b.state === 'wait' && b.inS > 0.5 ? `LANDING: throttle off, let it fall (burn in ${b.inS.toFixed(1)} s)` : 'LANDING: throttle off, let it fall', urgent: false };
+  }
+  if (b.state === 'now') return { text: `BURN NOW: FULL THROTTLE${jam ? ` (${jam})` : ''}`, urgent: true };
+  return b.inS <= 30 ? { text: `LANDING BURN in ${b.inS.toFixed(1)} s (then full throttle${jam ? `: ${jam}` : ''})`, urgent: b.inS < 3 } : null;
+}
+
 /** A height for the pilot's readout: metres, or kilometres once it's that high. */
 function altText(m: number): string {
   return Math.abs(m) < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(m < 10000 ? 2 : 1)} km`;
@@ -2338,6 +2465,12 @@ export function dashboardText(hud: PilotHud, key: (id: ActionId) => string): str
     if (hud.rpm !== undefined) out.push(`${Math.round(hud.rpm)} rpm`);
     if (hud.gear !== undefined) out.push(hud.gear < 0 ? 'gear R' : hud.gear === 0 ? 'gear N' : `gear ${hud.gear}`);
     out.push(`${Math.round(hud.speed * 3.6)} km/h`);
+  }
+  // (0.5.3: the target, and where it comes down by it)
+  if (hud.target) {
+    const t = hud.target;
+    out.push(`${t.name} ${altText(Math.abs(t.dx))} ${t.dx > 0 ? '◀' : '▶'}`);
+    if (hud.land?.miss !== undefined) out.push(Math.abs(hud.land.miss) < 3 ? 'coming down on it' : `coming down ${altText(Math.abs(hud.land.miss))} ${hud.land.miss > 0 ? 'right' : 'left'} of it`);
   }
   if (hud.tilt !== undefined && kind !== 'car') out.push(`tilt ${Math.round((hud.tilt * 180) / Math.PI)}°`);
   if (hud.g !== undefined) out.push(`${hud.g.toFixed(1)} g`);

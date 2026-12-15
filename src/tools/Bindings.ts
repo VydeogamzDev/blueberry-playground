@@ -14,7 +14,7 @@ export type ActionId =
   | 'panLeft' | 'panRight' | 'panUp' | 'panDown' | 'zoomIn' | 'zoomOut' | 'recenter'
   | 'driveLeft' | 'driveRight' | 'aimUp' | 'aimDown' | 'turnLeft' | 'turnRight'
   | 'stage' | 'assist' | 'gear' | 'flaps' | 'chutes' | 'eject' | 'reload' | 'pilotFire' | 'boost' | 'chaseCam' | 'lights' | 'horn' | 'autopilot' | 'bombs' | 'flares' | 'rockets' | 'missiles'
-  | 'com' | 'rewind' | 'layerFront' | 'layerBack' | 'gridSize' | 'angleStep';
+  | 'map' | 'com' | 'rewind' | 'layerFront' | 'layerBack' | 'gridSize' | 'angleStep';
 
 export interface ActionSpec {
   id: ActionId;
@@ -110,6 +110,8 @@ export const ACTIONS: ActionSpec[] = [
   { id: 'rockets', label: 'Fire a rocket from the rocket pods of what you fly', group: 'Vehicles', keys: ['Digit9'] },
   // (0.5.1: with an aircraft selected, 8 fires a heat seeker rather than picking tool 8)
   { id: 'missiles', label: 'Fire a heat-seeking missile from the selected aircraft', group: 'Vehicles', keys: ['Digit8'], shares: 'tool8' },
+  // (0.5.3: M, as the map is in every flying game; holding it for a connection's centre of mass still works with a connection tool out)
+  { id: 'map', label: 'The map: the planet, the path of what you fly round it, where it comes down (the World)', group: 'Vehicles', keys: ['KeyM'], shares: 'com' },
   { id: 'chaseCam', label: 'Chase camera on or off (follows what you fly, zooming out with speed)', group: 'Camera', keys: ['End'] },
   // building (not People Playground's keys: it has no layers, grids or checkpoints to reach)
   { id: 'com', label: 'Hold: connection ends go at the centre of mass', group: 'Building', keys: ['KeyM'] },

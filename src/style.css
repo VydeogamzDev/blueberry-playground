@@ -1846,6 +1846,113 @@ body:not(.touch) .touch-only {
   color: #ff8a6a;
 }
 
+/* the landing burn: when to open the throttle (0.5.3) */
+.pilot-burn {
+  align-self: center;
+  padding: 2px 10px;
+  border-radius: 3px;
+  background: rgba(255, 216, 74, 0.14);
+  color: #ffd84a;
+  font-size: 1.15em;
+  letter-spacing: 0.03em;
+}
+
+.pilot-burn.hidden {
+  display: none;
+}
+
+.pilot-burn.urgent {
+  background: #ff5a3a;
+  color: #14161a;
+  animation: burn-flash 0.5s steps(2, jump-none) infinite;
+}
+
+@keyframes burn-flash {
+  from { opacity: 1; }
+  to { opacity: 0.55; }
+}
+
+/* the target, out of sight: an arrow at the screen's edge toward it (0.5.3) */
+.nav-arrow {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: -8px 0 0 -12px;
+  pointer-events: none;
+  color: #ffd84a;
+  font-size: 12px;
+  white-space: nowrap;
+  text-shadow: 0 1px 2px #000, 0 0 4px #000;
+  filter: drop-shadow(0 0 2px #000);
+}
+
+/* (on the right of the screen its words come before the arrow, so they stay on it) */
+.nav-arrow.before {
+  flex-direction: row-reverse;
+  margin-left: 12px;
+}
+
+.nav-arrow.hidden {
+  display: none;
+}
+
+/* (an arrowhead longer than it's wide, notched behind: turned any way, which end is the point is plain) */
+.nav-arrow-tip {
+  flex: none;
+  width: 24px;
+  height: 16px;
+  background: #ffd84a;
+  clip-path: polygon(0 0, 100% 50%, 0 100%, 30% 50%);
+}
+
+/* the map of the planet (0.5.3): over the game, under the flight readout */
+.map-view {
+  z-index: 3;
+  position: absolute;
+  inset: 0;
+  background: #0b0e13;
+  pointer-events: auto;
+}
+
+.map-view.hidden {
+  display: none;
+}
+
+.map-view canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.map-info {
+  position: absolute;
+  left: calc(14px + env(safe-area-inset-left));
+  bottom: calc(14px + env(safe-area-inset-bottom));
+  max-width: min(560px, calc(100vw - 28px));
+  padding: 8px 12px;
+  border: 1px solid var(--line, #2c3138);
+  border-radius: 4px;
+  background: rgba(16, 18, 22, 0.88);
+  color: #dfe6ec;
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: pre-line;
+}
+
+.map-close {
+  position: absolute;
+  top: calc(56px + env(safe-area-inset-top));
+  right: calc(14px + env(safe-area-inset-right));
+  width: 34px;
+  height: 34px;
+  font-size: 20px;
+  line-height: 1;
+}
+
 .pilot-fuel.hidden {
   display: none;
 }

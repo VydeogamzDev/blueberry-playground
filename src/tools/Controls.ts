@@ -66,6 +66,8 @@ export interface UIBridge {
   /** Shows or hides all of the interface. */
   toggleInterface(): void;
   toggleHelp(): void;
+  /** The map opened or closed (see ui/MapView). */
+  toggleMap(): void;
   togglePauseMenu(): void;
   /** Closes an open panel (help, settings, the pause menu); false if none was open. */
   closeOverlays(): boolean;
@@ -1673,7 +1675,7 @@ export class Controls {
     }
     // a build with engines, selected, is flown (told every step, keys or none: let go of, it's left as it is)
     const fly = this.grab ? [] : this.flown();
-    if (fly.length) this.game.piloting.drive(fly, { x, t: aim, r: turn, fire: this.isHeld('pilotFire'), boost: this.isHeld('boost') });
+    if (fly.length) this.game.piloting.drive(fly, { x, t: aim, r: turn, fire: this.isHeld('pilotFire'), boost: this.isHeld('boost'), full: this.isHeld('fast') });
     // (what's raced and scored for stunts: see systems/Races)
     const car = fly.length ? null : this.vehicles()[0];
     this.game.races.subject = fly.length ? this.game.piloting.mine?.ref ?? null : car && !car.destroyed ? car.parts[0] : null;
@@ -1736,6 +1738,9 @@ export class Controls {
     if (this.bindings.keys('missiles').includes(code)) out.add(air ? 'tool8' : 'missiles');
     const cars = this.grab ? [] : this.vehicles();
     const flying = !this.grab && this.flown().length > 0;
+    // (M is the map, but with a connection being made, or a connection tool out and nothing flown, it's
+    // only the key that puts a connection's end on the centre of mass)
+    if (this.bindings.keys('map').includes(code) && (this.connect.busy || (this.toolKind !== null && !flying))) out.add('map');
     if (!cars.length && !flying) return out;
     const tanks = this.aims(cars);
     for (const a of ACTIONS) {
@@ -2218,6 +2223,28 @@ export class Controls {
     return made;
   }
 
+  /**
+   * What a thing's own menu does to how it's built (a leg made longer: made again, see
+   * Game.rebuildEntity()) is a step Z takes back, and what was selected still is.
+   */
+  private built(e: Entity, a: ContextAction): ContextAction {
+    if (!a.undo) return a;
+    return {
+      ...a,
+      action: () => {
+        this.history.record(a.undo!);
+        const picked = this.selection.has(e);
+        a.action();
+        const made = this.game.successorOf(e);
+        if (!made || made === e) return;
+        this.replaced(e, made);
+        this.selection.delete(e);
+        if (picked) this.selection.add(made);
+        this.refreshOutlines();
+      },
+    };
+  }
+
   /** A thing was made again (resized): what Z would take back and what the camera follows are the new one. */
   replaced(e: Entity, made: Entity): void {
     for (const list of this.creations) {
@@ -2683,6 +2710,15 @@ export class Controls {
     if (this.clipboard) acts.push({ label: 'Paste', hint: k('paste'), action: () => this.paste() });
     const following = !!this.follow && list.every((x) => this.follow!.includes(x));
     acts.push({ label: following ? 'Unfollow' : 'Follow', action: () => this.setFollow(following ? null : list) });
+    // (0.5.3: something to steer for: marked on the screen and the map, with how far off it is and where what's flown comes down by it)
+    if (!multi && list[0]) {
+      const nav = this.game.nav;
+      const is = nav.isTarget(list[0]);
+      acts.push({ label: is ? 'Clear target' : 'Set as target', action: () => {
+        nav.setTarget(is ? null : list[0]);
+        this.ui.toast(is ? 'Target cleared' : `Target: ${list[0].label}. An arrow at the edge of the screen points to it.`);
+      } });
+    }
     if (list.some((x) => x.activatable)) acts.push({ label: 'Activate', hint: k('activate'), action: () => this.activateOnce(list) });
     const burning = list.some((x) => x.parts.some((p) => !p.destroyed && p.burning > 0.05));
     acts.push({ label: burning ? 'Extinguish' : 'Ignite', hint: k('ignite'), action: () => this.toggleFire(list) });
@@ -2777,7 +2813,7 @@ export class Controls {
       const also = multi ? [...this.selection].filter((x) => x !== e && x.stageable && !x.destroyed) : [];
       if (!multi || also.length) acts.push(...(this.net ? this.forHost(e, [stageAction(e)]) : [stageAction(e, also)]));
     }
-    if (!multi) acts.push(...(this.net ? this.forHost(e, e.contextActions(part), part) : e.contextActions(part)));
+    if (!multi) acts.push(...(this.net ? this.forHost(e, e.contextActions(part), part) : e.contextActions(part).map((a) => this.built(e, a))));
     this.ui.openContextMenu(this.sx, this.sy, multi ? `${list.length} objects` : e.label, acts);
     this.menuFor = list;
   }
@@ -3273,6 +3309,9 @@ export class Controls {
       case 'missiles':
         this.pilotOrder(id);
         break;
+      case 'map':
+        this.ui.toggleMap();
+        break;
       case 'chaseCam':
         this.chase = !this.chase;
         this.chaseZoom = null;
@@ -3369,6 +3408,7 @@ export class Controls {
     this.drawPowerReach();
     this.drawTrajectory();
     this.buildMarks();
+    this.navMarks();
 
     // hover (a finger only hovers what it's on)
     const busy = this.pan || this.box;
@@ -3435,6 +3475,35 @@ export class Controls {
   symmetryX: number | null = null;
   /** The build readouts' numbers, as last worked out (see buildMarks()). */
   private stats: { key: string; at: number; s: BuildStats | null } = { key: '', at: -Infinity, s: null };
+
+  /**
+   * Finding the way (0.5.3: see systems/Nav): the target in a yellow ring with a cross through
+   * it, and, with something flown, a red cross on the ground where it comes down coasting.
+   */
+  private navMarks(): void {
+    const g = this.game;
+    const r = g.renderer;
+    const pb = g.projectiles;
+    const w = 2 / r.zoom;
+    const t = g.nav.targetAt();
+    if (t) {
+      const R = 16 / r.zoom;
+      const col = 0xffd84a;
+      for (let i = 0; i < 20; i++) {
+        const a0 = (i / 20) * Math.PI * 2;
+        const a1 = ((i + 1) / 20) * Math.PI * 2;
+        pb.drawBeam(t.x + Math.cos(a0) * R, t.y + Math.sin(a0) * R, t.x + Math.cos(a1) * R, t.y + Math.sin(a1) * R, w * 1.5, col, 0, 0);
+      }
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) pb.drawBeam(t.x + dx * R * 0.6, t.y + dy * R * 0.6, t.x + dx * R * 1.5, t.y + dy * R * 1.5, w * 1.5, col, 0, 0);
+    }
+    const land = g.piloting.mine ? g.nav.prediction()?.land : null;
+    if (land && land.t > 0.5) {
+      const R = 12 / r.zoom;
+      const col = 0xff7a5a;
+      pb.drawBeam(land.x - R, land.y - R, land.x + R, land.y + R, w * 1.5, col, 0, 0);
+      pb.drawBeam(land.x - R, land.y + R, land.x + R, land.y - R, w * 1.5, col, 0, 0);
+    }
+  }
 
   /** What's selected, if it's a build with engines or wings: its numbers (see Piloting.buildStats()), worked out a few times a second. */
   private buildStats(): BuildStats | null {

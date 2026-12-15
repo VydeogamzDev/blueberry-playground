@@ -16,7 +16,8 @@ import type { Entity } from '../world/Entity';
 import type { Part } from '../world/Part';
 import type { Game } from '../world/Game';
 import type { Connection } from '../systems/Connections';
-import type { BulletHit, ContextAction, ItemDef, SpawnOptions } from '../world/types';
+import type { BulletHit, ContextAction, EntityConfig, ItemDef, SpawnOptions } from '../world/types';
+import type { ValueEditor } from '../tools/Controls';
 
 // The rocketry parts (0.4.0): fuel tanks, the decoupler, parachutes, landing legs and
 // gear, solid boosters, small turning thrusters, swivelling thrusters, the heat shield,
@@ -657,14 +658,72 @@ export function takeOff(thing: Prop): void {
 
 // ------------------------------------------------------------------ landing legs and gear
 
-/** The angles (degrees, up positive) a leg folds up to and swings down to; a gear's. */
-const LEG_ANGLES = { leg: { up: 82, down: -58 }, gear: { up: 0, down: -90 } };
+/** The angles (degrees, up positive) a leg folds up to and swings down to by default; a gear's. */
+export const LEG_ANGLES = { leg: { up: 82, down: -58 }, gear: { up: 0, down: -90 } };
+
+/** The lengths a strut can be made from its menu, as shares of its own. */
+export const LEG_LENGTHS = [0.5, 0.75, 1, 1.5, 2, 2.5, 3];
+
+/**
+ * How far (degrees) a leg may be set to swing: deployed, down below the line of its
+ * mount; folded, up above it. Past 120 either way it would swing into the build it's on.
+ */
+export const LEG_SWING = { down: { min: 10, max: 120 }, up: { min: 0, max: 120 } };
+
+/**
+ * What the player has set on one leg: its strut's length (a share of its own), how far
+ * it swings down and folds up (degrees, both counted from the mount's line, so both
+ * positive), and whether it swings the other way to the way its mount faces.
+ */
+export interface LegSettings {
+  len: number;
+  down: number;
+  up: number;
+  other: boolean;
+}
+
+/** A leg's (or a gear's) settings as its kind comes. */
+export function legDefaults(wheel: boolean): LegSettings {
+  const a = wheel ? LEG_ANGLES.gear : LEG_ANGLES.leg;
+  return { len: 1, down: -a.down, up: a.up, other: false };
+}
+
+/** The settings in a leg's config (anything missing or out of range: its kind's own, or the nearest allowed). */
+export function readLegConfig(cfg: EntityConfig | undefined, wheel: boolean): LegSettings {
+  const d = legDefaults(wheel);
+  return {
+    len: num(cfg?.len, LEG_LENGTHS[0], LEG_LENGTHS[LEG_LENGTHS.length - 1], d.len),
+    down: num(cfg?.down, LEG_SWING.down.min, LEG_SWING.down.max, d.down),
+    up: num(cfg?.up, LEG_SWING.up.min, LEG_SWING.up.max, d.up),
+    other: cfg?.other === true,
+  };
+}
+
+/**
+ * The config that makes a leg again with these settings: only what differs from its
+ * kind's (none differing, no config at all, so a leg left alone saves as it always did).
+ */
+function legConfig(s: LegSettings, wheel: boolean): EntityConfig | undefined {
+  const d = legDefaults(wheel);
+  const c: EntityConfig = {};
+  if (s.len !== d.len) c.len = s.len;
+  if (s.down !== d.down) c.down = s.down;
+  if (s.up !== d.up) c.up = s.up;
+  if (s.other) c.other = true;
+  return Object.keys(c).length ? c : undefined;
+}
 
 /**
  * A landing leg (or, `wheel`, landing gear): a mount to weld on and a strut that swings
  * down (deployed) or folds up along the build. Its swing is sprung and damped: a shock
  * absorber, so a landing doesn't bounce the build off it. The pilot's gear key, F, its
  * stage or a pulse folds or deploys it; it starts out down.
+ *
+ * Each one's strut length, how far it swings each way and which way it swings are set
+ * from its menu and kept in its config (see LegSettings), so saves, undo, copies,
+ * contraptions and someone else's game all make it again as it was set. A new length or
+ * direction means new parts: it's made again (see Game.rebuildEntity(), as resizing does),
+ * which keeps the welds and wires on its mount where they were.
  */
 export class LandingLeg extends Machine implements HandSwitched, Commanded {
   readonly mount: Part;
@@ -672,10 +731,21 @@ export class LandingLeg extends Machine implements HandSwitched, Commanded {
   readonly wheel: Part | null;
   on = true;
   heldOff = false;
+  /** Its strut's length, a share of its own (see LEG_LENGTHS). */
+  readonly len: number;
+  /** How far (degrees) it swings down below its mount's line, deployed, and folds up above it. */
+  down: number;
+  up: number;
+  /** Swings the other way to the way its mount faces (see setOtherWay()). */
+  readonly other: boolean;
   private joint: RAPIER.RevoluteImpulseJoint;
   private applied = '';
   private readonly torque: number;
-  private readonly angles: { up: number; down: number };
+  private readonly wheeled: boolean;
+  /** Which way it swings: its mount's facing, turned round if it swings the other way. */
+  private readonly side: 1 | -1;
+  /** Its strut's length in sprite pixels. */
+  private readonly strutPx: number;
   private apartFrom = new Set<Part>();
   private apartAt = -Infinity;
 
@@ -685,22 +755,36 @@ export class LandingLeg extends Machine implements HandSwitched, Commanded {
     this.usesPower = true;
     this.attachIgnoresBody = true;
     this.torque = torque;
-    this.angles = wheel ? LEG_ANGLES.gear : LEG_ANGLES.leg;
+    this.wheeled = wheel;
+    const set = readLegConfig(opts.config, wheel);
+    this.len = set.len;
+    this.down = set.down;
+    this.up = set.up;
+    this.other = set.other;
+    this.config = legConfig(set, wheel);
     const ang = opts.angle ?? 0;
     this.mount = this.addPart({ name: 'Mount', art: R.legMountArt(), material: MAT.metal, x, y, angle: ang, density: 160, textureKey: 'leg-mount', layer: 1 });
-    const art = R.legStrutArt(wheel);
-    const f = this.mount.flip;
+    this.strutPx = Math.round(R.LEG.strut.w * this.len);
+    const art = R.legStrutArt(wheel, this.strutPx);
+    const f: 1 | -1 = this.other ? (-this.mount.flip as 1 | -1) : this.mount.flip;
+    this.side = f;
     const pivot = this.mount.pixelToWorld(4, 4);
     // the strut, swung down: its root at the mount's middle
-    const down = ((this.angles.down * Math.PI) / 180) * f + ang;
+    const down = ((-this.down * Math.PI) / 180) * f + ang;
     const half = ((art.w / 2 - 2) * PX);
     const sx = pivot.x + Math.cos(down) * half * f;
     const sy = pivot.y + Math.sin(down) * half * f;
-    this.strut = this.addPart({ name: 'Strut', art, material: MAT.metal, x: sx, y: sy, angle: down, density: 70, textureKey: `leg-strut:${wheel}`, layer: 0, friction: 1.1 });
+    // (a picture of its own for each length; a long strut is of lighter stuff and weighs
+    // no more than a short one: at three times the weight, a small build's legs outweighed
+    // it twice over and threw it about)
+    const strutKey = this.strutPx === R.LEG.strut.w ? `leg-strut:${wheel}` : `leg-strut:${wheel}:${this.strutPx}`;
+    const density = 70 / Math.max(1, this.len);
+    this.strut = this.addPart({ name: 'Strut', art, material: MAT.metal, x: sx, y: sy, angle: down, density, textureKey: strutKey, layer: 0, friction: 1.1, flip: f < 0 });
     const data = RAPIER.JointData.revolute(this.mount.pixelToLocal(4, 4), this.strut.pixelToLocal(2, 2));
     this.joint = this.addJoint(data, this.mount, this.strut) as RAPIER.RevoluteImpulseJoint;
     this.joint.configureMotorModel(RAPIER.MotorModel.ForceBased);
-    this.joint.setMotorMaxForce(torque * 3);
+    // (a longer lever: the build's weight on its foot twists it the harder at the mount)
+    this.joint.setMotorMaxForce(torque * 3 * this.len * this.len);
     if (wheel) {
       const foot = this.strut.pixelToWorld(art.w - 2, 2);
       this.wheel = this.addPart({ name: 'Wheel', art: R.gearWheelArt(), material: MAT.rubber, x: foot.x, y: foot.y, shapes: [{ kind: 'ball', r: 6 }], density: 60, textureKey: 'gear-wheel', layer: 2, friction: 1.2 });
@@ -720,18 +804,86 @@ export class LandingLeg extends Machine implements HandSwitched, Commanded {
     return (this.on || this.powered) && !this.heldOff;
   }
 
+  /** The strut's angle from its mount (radians, anticlockwise) it's held at now. */
   private target(): number {
-    return ((this.deployed ? this.angles.down : this.angles.up) * Math.PI * this.mount.flip) / 180;
+    return ((this.deployed ? -this.down : this.up) * Math.PI * this.side) / 180;
   }
 
   private apply(): void {
-    const sig = `${this.deployed}`;
+    const sig = `${this.deployed}:${this.down}:${this.up}`;
     if (sig === this.applied || !this.joint.isValid()) return;
     this.applied = sig;
-    // (sprung and damped: a shock absorber)
-    this.joint.configureMotorPosition(this.target(), this.torque * 6, this.torque * 0.9);
+    // (sprung and damped: a shock absorber. A longer strut is a longer lever twice over:
+    // the weight at its foot turns it harder, and a turn moves the foot further. For the
+    // foot to give as little under the build as a short leg's, the spring and its damping
+    // go by the length squared)
+    const k = this.len * this.len;
+    this.joint.configureMotorPosition(this.target(), this.torque * 6 * k, this.torque * 0.9 * k);
     this.mount.body.wakeUp();
     this.strut.body.wakeUp();
+  }
+
+  /**
+   * Puts the strut (and a gear's wheel) back on its mount's pivot, `rel` (radians) from
+   * the mount's line (default: at the angle it is), for when it's been made again longer,
+   * shorter or the other way round, its parts put where the old one's were.
+   */
+  seat(rel?: number): void {
+    const m = this.mount;
+    const s = this.strut;
+    if (m.destroyed || s.destroyed) return;
+    const a = rel === undefined ? s.body.rotation() : m.body.rotation() + rel;
+    const pivot = m.pixelToWorld(4, 4);
+    const root = s.pixelToLocal(2, 2);
+    const c = Math.cos(a);
+    const sn = Math.sin(a);
+    s.teleport(pivot.x - (root.x * c - root.y * sn), pivot.y - (root.x * sn + root.y * c), a);
+    if (this.wheel && !this.wheel.destroyed) {
+      const foot = s.pixelToWorld(this.strutPx - 2, 2);
+      this.wheel.teleport(foot.x, foot.y, this.wheel.body.rotation());
+    }
+  }
+
+  /** Its settings as they are now. */
+  get settings(): LegSettings {
+    return { len: this.len, down: this.down, up: this.up, other: this.other };
+  }
+
+  /**
+   * Makes its strut `len` times its own length (see LEG_LENGTHS: half to three times):
+   * it's made again with it (see Game.rebuildEntity()), the strut at the angle it was.
+   * Returns what it now is (null: it couldn't be).
+   */
+  setLength(len: number): LandingLeg | null {
+    if (this.destroyed) return null;
+    const set = readLegConfig({ ...this.settings, len }, this.wheeled);
+    if (set.len === this.len) return this;
+    const made = this.game.rebuildEntity(this, legConfig(set, this.wheeled));
+    return made instanceof LandingLeg ? made : null;
+  }
+
+  /**
+   * Swings the other way to the way its mount faces (or back): made again with its strut
+   * mirrored, as far the other side of its mount's line as it was this side. Returns what
+   * it now is (null: it couldn't be).
+   */
+  setOtherWay(on: boolean): LandingLeg | null {
+    if (this.destroyed) return null;
+    if (on === this.other) return this;
+    const rel = this.strut.destroyed ? undefined : this.strut.body.rotation() - this.mount.body.rotation();
+    const made = this.game.rebuildEntity(this, legConfig({ ...this.settings, other: on }, this.wheeled));
+    if (!(made instanceof LandingLeg)) return null;
+    if (rel !== undefined) made.seat(-rel);
+    return made;
+  }
+
+  /** How far (degrees) it swings down deployed and folds up, each from its mount's line (kept within LEG_SWING). */
+  setSwing(down: number, up: number): void {
+    const set = readLegConfig({ ...this.settings, down, up }, this.wheeled);
+    this.down = set.down;
+    this.up = set.up;
+    this.config = legConfig(set, this.wheeled);
+    this.apply();
   }
 
   get stageable(): boolean {
@@ -788,7 +940,27 @@ export class LandingLeg extends Machine implements HandSwitched, Commanded {
   }
 
   contextActions(): ContextAction[] {
-    return [{ label: this.deployed ? 'Fold up' : 'Deploy', hint: 'F', action: () => this.activate() }];
+    return [
+      { label: this.deployed ? 'Fold up' : 'Deploy', hint: 'F', action: () => this.activate() },
+      // (named by the share, not by whether it's picked: a guest's pick is found by its name)
+      ...LEG_LENGTHS.map((k) => ({ label: `Length ${Math.round(k * 100)}%`, checked: Math.abs(this.len - k) < 1e-6, undo: 'Leg length', action: () => void this.setLength(k) })),
+      { label: 'Swing the other way', checked: this.other, undo: 'Swing the other way', action: () => void this.setOtherWay(!this.other) },
+    ];
+  }
+
+  /** Set swing angles… (see Controls): how far it swings down and folds up, in degrees. */
+  editor(): ValueEditor {
+    const d = legDefaults(this.wheeled);
+    return {
+      label: 'Set swing angles…',
+      title: `Set ${this.label.toLowerCase()} swing`,
+      fields: [
+        { key: 'down', label: 'Deployed, below its mount', unit: '°', min: LEG_SWING.down.min, max: LEG_SWING.down.max, step: 1, get: () => this.down, set: (v) => this.setSwing(v, this.up) },
+        { key: 'up', label: 'Folded, above its mount', unit: '°', min: LEG_SWING.up.min, max: LEG_SWING.up.max, step: 1, get: () => this.up, set: (v) => this.setSwing(this.down, v) },
+      ],
+      reset: () => this.setSwing(d.down, d.up),
+      alive: () => !this.destroyed,
+    };
   }
 
   protected serializeExtra(): Record<string, unknown> {
@@ -798,6 +970,16 @@ export class LandingLeg extends Machine implements HandSwitched, Commanded {
   protected restoreExtra(x: Record<string, unknown>): void {
     this.on = x.on !== false;
     this.heldOff = !!x.off;
+    // (made again longer, shorter or the other way round, its parts were put where the
+    // old one's were: the strut is put back on its pivot, at the angle it was)
+    if (!this.mount.destroyed && !this.strut.destroyed) {
+      const pivot = this.mount.pixelToWorld(4, 4);
+      const root = this.strut.pixelToWorld(2, 2);
+      const foot = this.wheel && !this.wheel.destroyed ? this.strut.pixelToWorld(this.strutPx - 2, 2) : null;
+      const hub = this.wheel && !this.wheel.destroyed ? this.wheel.body.translation() : null;
+      const off = Math.hypot(pivot.x - root.x, pivot.y - root.y) + (foot && hub ? Math.hypot(foot.x - hub.x, foot.y - hub.y) : 0);
+      if (off > 0.05) this.seat();
+    }
     this.apply();
   }
 }

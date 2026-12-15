@@ -100,8 +100,8 @@ export function registerRocketry(): void {
     const art = lazyArt(R.legMountArt);
     item(wheel ? 'landing-gear' : 'landing-leg', wheel ? 'Landing Gear' : 'Landing Leg',
       wheel
-        ? `A wheel on a strut that folds away: weld its mount under a plane. The pilot’s gear key [ (or F, or a pulse) folds it up and lets it down; it’s sprung, to take a landing. ${FLY}`
-        : `A sprung leg that swings down to stand a rocket on (a shock absorber: it takes a landing), and folds up along it. Weld its mount on; the pilot’s gear key [ (or F, a pulse or its stage) folds it or lets it down. ${STAGE}`,
+        ? `A wheel on a strut that folds away: weld its mount under a plane. The pilot’s gear key [ (or F, or a pulse) folds it up and lets it down; it’s sprung, to take a landing. Its menu sets its length, how far it swings down and up, and which way. ${FLY}`
+        : `A sprung leg that swings down to stand a rocket on (a shock absorber: it takes a landing), and folds up along it. Weld its mount on; the pilot’s gear key [ (or F, a pulse or its stage) folds it or lets it down. Its menu sets its length (half to three times), how far it swings down and folds up, and which way it swings. ${STAGE}`,
       art, (game, def, x, y, opts) => new LandingLeg(game, def, wheel, wheel ? 3500 : 6000, x, y, opts),
       wheel ? ['landing', 'gear', 'wheel', 'plane', 'undercarriage', 'fold'] : ['landing', 'leg', 'rocket', 'lander', 'shock', 'suspension']);
   }

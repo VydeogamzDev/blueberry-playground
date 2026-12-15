@@ -73,6 +73,8 @@ export interface ContextAction {
   checked?: boolean;
   danger?: boolean;
   disabled?: boolean;
+  /** Named, it's a step Z takes back (what changes how a thing is built: a leg's length). */
+  undo?: string;
 }
 
 export interface ImpactInfo {

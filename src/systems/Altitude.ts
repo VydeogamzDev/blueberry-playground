@@ -47,7 +47,13 @@ export class Altitude {
           // (0.4.0: and going round the planet fast, it falls round it: sideways at v, as much
           // of its weight is taken back as v² / (R + h) is of gravity: orbit, as fast as that's all of it)
           const round = (p.vx * p.vx) / (air.radius + p.y + air.base) / Math.max(0.1, pull);
-          if ((lost > 0 || round > 0) && s !== 0) b.applyImpulse({ x: 0, y: b.mass() * pull * s * (lost + round) * dt }, false);
+          // (0.5.3: and climbing, it's slowed sideways, falling, sped up: its sideways speed times its
+          // distance from the planet's middle stays what it was, as anything going round something does.
+          // Without this an orbit didn't hold: a little too fast and it climbed away for ever, a little
+          // too slow and it fell, whatever was done. With it, a path round the planet is a closed
+          // oval with a top and a bottom that stay put: what Piloting's orbitOf() and the map say)
+          const turn = s !== 0 ? (-p.vx * p.vy) / (air.radius + p.y + air.base) : 0;
+          if ((lost > 0 || round > 0) && s !== 0) b.applyImpulse({ x: b.mass() * turn * dt, y: b.mass() * pull * s * (lost + round) * dt }, false);
           // and its damping, the air's settling hold on it, fading with the air (in space, nothing
           // slows it): set again only when the air's changed by DAMP_STEP of it, a call now and then
           const want = p.linDamp * air.thinness(p.y);

@@ -11,7 +11,7 @@ const CN_FLAT = 1.2;
 /** Most a face gives while the air still follows it (an airfoil's best, near stalling). */
 const CN_ATTACHED = 1.3;
 /** Skin friction along the faces (what an edge-on plate still feels). */
-const CF = 0.01;
+export const CF = 0.01;
 /** Pushes worth giving: an acceleration (m/s²) under this one (a walk's arm swing) is let go. */
 const MIN_ACCEL = 0.2;
 /** Below this speed (m/s) nothing is worth a look (a hand pushing a needle in, a walk). */
@@ -35,6 +35,11 @@ const shade = new WeakMap<Part, { at: number; on: boolean }>();
 /** Reentry heating (see Aero.reentry()): from this speed (m/s), and how much hotter the air ahead gets for the speed past it (the squeezed world's scale). */
 const HOT_FROM = 250;
 const HOT_K = 14;
+
+/** A part's faces against the air (m²: `an` along its length, `au` its ends), as push() has them (for systems/Nav's look ahead). */
+export function facesOf(p: Part): { an: number; au: number } {
+  return aeroOf(p);
+}
 
 /**
  * Its faces against the air: a box its sprite's size, as deep as it is thick (a
@@ -62,7 +67,7 @@ function aeroOf(p: Part): AeroShape {
  * at: while the air still follows it (a few degrees), 2π·s, as a thin wing's lift
  * goes; once it stalls, the rough ~1.2·√s of a flat plate (broadside: 1.2).
  */
-function cn(s: number): number {
+export function cn(s: number): number {
   const attached = Math.min(CN_ATTACHED, 2 * Math.PI * s);
   if (s <= 0.12) return attached;
   const stalled = CN_FLAT * Math.sqrt(s);

@@ -1,5 +1,6 @@
 import { dragOf } from './Aero';
 import type { Game } from '../world/Game';
+import type { Burn } from './Nav';
 import type { Entity } from '../world/Entity';
 import type { Part } from '../world/Part';
 import type { V2 } from '../engine/math';
@@ -119,6 +120,8 @@ export interface PilotInput {
   /** Held: the craft's guns fire (see Piloting.weapons()); its boost (nitro, afterburners) burns. */
   fire?: boolean;
   boost?: boolean;
+  /** Held with the throttle (0.5.3: Shift): it goes to full or to none at once, not at T_RATE. */
+  full?: boolean;
 }
 
 /**
@@ -316,6 +319,12 @@ export interface PilotHud {
   alt?: number;
   air?: number;
   temp?: number;
+  /** The target steered for (0.5.3: see systems/Nav): how far right of it and over it this is (m). */
+  target?: { name: string; dx: number; dy: number };
+  /** Where it comes down, coasting from here: how long till then (s), how fast, and how far right of the target (m). */
+  land?: { t: number; speed: number; miss?: number };
+  /** When to open the throttle to land on its engines (see Nav's Burn). */
+  burn?: Burn;
 }
 
 /**
@@ -353,7 +362,7 @@ export interface BuildStats {
 }
 
 /** How fast W and S move the throttle (a share a second). */
-const T_RATE = 0.6;
+export const T_RATE = 0.6;
 /** The fastest (m/s) the autopilot climbs or sinks to the height it holds. */
 const AUTO_CLIMB = 6;
 /** How long (s) a pilot's word holds without being renewed (a guest's arrives every few steps). */
@@ -550,7 +559,7 @@ export class Piloting {
     if (c.auto && (t || r)) c.auto = null;
     // (W on a craft whose engines all wait for stages: the first lights)
     if (t > 0 && !c.auto) this.launch(c);
-    let T = (c.T = Math.min(1, Math.max(0, c.T + t * T_RATE * dt)));
+    let T = (c.T = input.full && t ? (t > 0 ? 1 : 0) : Math.min(1, Math.max(0, c.T + t * T_RATE * dt)));
     if (c.auto) {
       // autopilot: climb (or sink) toward the height it holds, no faster than AUTO_CLIMB,
       // the throttle eased to make the climb wanted
@@ -1108,11 +1117,19 @@ export class Piloting {
     // (on the World, its path round the planet: the top of it and, if it's going round, the bottom)
     let apo: number | undefined;
     let peri: number | undefined;
-    if (g.map.world) {
+    // (0.5.3: what's flown here has its path run ahead through the game's own physics, the
+    // air's drag too (see systems/Nav): the readout, the map and the landing burn all say the same)
+    const path = c.mine && this.mine === c ? g.nav.prediction() : null;
+    if (path && g.map.world) {
+      if (p.vy > 0 || path.orbit) apo = path.apo;
+      if (path.orbit || path.escape) peri = path.escape ? Infinity : path.peri;
+    } else if (g.map.world) {
       const o = orbitOf(p.y + g.air.base, p.vx, p.vy, g.air.radius, Math.abs(g.gravity));
       if (p.vy > 0 || o.peri > 0) apo = o.apo;
       if (o.peri > 0) peri = o.peri;
     }
+    const tg = c.mine ? g.nav.targetAt() : null;
+    const land = path?.land && path.land.t > 0.3 ? { t: path.land.t, speed: path.land.speed, ...(tg ? { miss: path.land.x - tg.x } : {}) } : undefined;
     return {
       speed: Math.hypot(p.vx, p.vy), height, climb: p.vy, throttle: T, engines: n, running,
       ...(noAir ? { noAir } : {}), ...(noFuel ? { noFuel } : {}), ...(fixed ? { fixed } : {}),
@@ -1124,6 +1141,8 @@ export class Piloting {
       ...(motor ? { rpm: motor.rpm, gear: motor.gear + 1 } : {}),
       ...(seat && seat.strain > 0 ? { strain: seat.strain } : {}),
       ...(g.map.world ? { alt: p.y + g.origin.y, air: g.air.densityAt(p.y), temp: g.air.tempAt(p.y) } : {}),
+      ...(tg ? { target: { name: tg.name, dx: p.x - tg.x, dy: p.y - tg.y } } : {}),
+      ...(land ? { land } : {}), ...(path?.burn ? { burn: path.burn } : {}),
     };
   }
 

@@ -36,6 +36,7 @@ import { Races } from '../systems/Races';
 import { liftOutOfGround } from '../systems/GroundLift';
 import { maybeRebase, Origin } from './Origin';
 import { Altitude } from '../systems/Altitude';
+import { Nav } from '../systems/Nav';
 import { Parking } from './Parking';
 import type { Entity } from './Entity';
 import type { Part } from './Part';
@@ -116,6 +117,8 @@ export class Game {
   readonly oxygen: Oxygen;
   /** The World's heights: lighter up high, and nothing left fallen through the ground (see systems/Altitude). */
   readonly altitude = new Altitude(this);
+  /** Finding the way (0.5.3): a target, where what's flown comes down, when to burn to land (see systems/Nav). */
+  readonly nav = new Nav(this);
   /** What's far from every view on the World, taken out of it until someone comes near (see world/Parking). */
   readonly parking = new Parking(this);
   /** Broken pieces lying about at most (Settings > Graphics > Debris; see entities/Debris). */
@@ -525,6 +528,7 @@ export class Game {
     this.connections.clearAll();
     this.piloting.clear();
     this.fuel.clear();
+    this.nav.forget();
     this.wheels.clear();
     this.races.reset();
     this.oxygen.clear();
@@ -560,6 +564,7 @@ export class Game {
     this.air.layered = !!spec.world;
     const moved = this.origin.x !== 0 || this.origin.y !== 0;
     this.origin.reset();
+    this.nav.clear();
     this.air.base = 0;
     // (a map with weather of its own brings it: the Snow map's snow)
     this.weather.onMap(before, spec);

@@ -4,6 +4,57 @@ Versions are 0.MINOR.PATCH until 1.0: a new MINOR for a release with new things 
 that only fixes. The version is `package.json`'s; the main menu shows it, and the builds copied to Downloads
 carry it in their names (`Blueberry Playground 0.2.0.html`, `Blueberry Playground 0.2.0.exe`).
 
+## 0.5.3 — 2026-12-14
+
+Finding the way in a rocket: a target to fly back to, a map of the planet with the path ahead, a call for
+the landing burn, and landing legs set one by one.
+
+### New
+
+- **Targets.** Right-click anything (a launch pad, say) and pick **Set as target**; **Clear target** in
+  the same menu takes it off. It gets a yellow ring and is kept by saves, loads and undo. While you fly:
+  - an arrow at the edge of the screen points to it, with its name and how far off it is, whenever it's
+    out of sight;
+  - the flight readout says how far it is and which way, and where you'll come down: "coming down 40 m
+    right of it". A red cross marks that spot on the ground. Burn back until it reads a few metres;
+  - where you'll come down is worked out through the air's drag, for a rocket falling tail first, so it
+    holds while you lie over for the boost back and turn upright afterwards;
+  - the map shows it.
+- **The map** (M, on the World; Settings › Game › Map turns it off, and a touch screen has a Map button
+  while flying). The planet, its air to 8 km, and the path of what you fly: the top of the climb (Ap), the
+  bottom of an orbit (Pe), and where it comes down. It tells you when you're in orbit ("IN ORBIT: 9.3 km to
+  13.4 km, all of it over the air. Stop burning.") and, before that, the sideways speed an orbit at your
+  height takes. The wheel zooms, and the flying keys still work with it open. M still shows the centre of
+  mass while you connect things.
+- **The landing burn is called.** Falling toward the ground, the readout counts down ("LANDING BURN in
+  3.2 s"), then says **BURN NOW: FULL THROTTLE**, timed so that the throttle opened then stops the fall
+  just over the ground with a quarter of a second in hand. Once the engines run it says what to hold
+  ("hold the throttle near 85%") down to a touch at walking pace, and to shut the throttle once you're
+  down. Stopped too high, it says to let it fall rather than hover the fuel away. It warns when there
+  isn't the fuel to stop, when it's too late, and when the engines don't point down.
+- **Shift with W or S** takes the throttle to full or to none at once, instead of over a second and a
+  half.
+- **Landing legs and landing gear are set one by one** from their right-click menu: **Length** (50% to
+  300%), **Set swing angles…** (how many degrees below its mount it deploys to, and how many above it
+  folds to) and **Swing the other way**. Each is a step Z takes back. Longer legs are sprung to carry the
+  same weight.
+
+### Fixed
+
+- **Orbits hold.** Going sideways at orbital speed over the air, a craft now keeps the same top and bottom
+  round after round. Before, one a little too fast climbed away for ever and one a little too slow came
+  down. (The pull that turns sideways speed into height as a path curves round the planet was missing.)
+- The readout's "top" for a climbing rocket allows for the air's drag, so it's the height reached, not the
+  higher one it would reach in a vacuum.
+
+### Known limits
+
+- Where a craft comes down is worked out for it coasting from now, a rocket turned tail first for the
+  fall; a winged craft is taken as holding the way it points. Steering or burning on the way down moves
+  it, and the readout follows.
+- The landing burn is timed for W held from the call (the throttle taking its second and a half to open).
+  Shift + W opens it at once and stops higher; the readout then says what to hold.
+
 ## 0.5.2 — 2026-12-03
 
 Fixes and polish after 0.5.1: things break the way what they're made of breaks, the camera zooms out much

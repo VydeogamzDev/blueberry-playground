@@ -85,9 +85,23 @@ export function legMountArt(): PixelArt {
   return a;
 }
 
-/** The strut: a long piston, its foot pad at the far end (right). */
-export const legStrutArt = cached<boolean>((wheel) => {
-  const { w, h } = LEG.strut;
+/** The struts drawn so far, by gear or leg and length. */
+const struts = new Map<string, PixelArt>();
+
+/**
+ * The strut: a long piston, its foot pad at the far end (right). `w`: its length in
+ * pixels, when the player has made it longer or shorter (a picture drawn for each
+ * length, so the pad and the cylinder keep their size rather than stretching).
+ */
+export function legStrutArt(wheel: boolean, w: number = LEG.strut.w): PixelArt {
+  const key = `${wheel}:${w}`;
+  let a = struts.get(key);
+  if (!a) struts.set(key, (a = drawStrut(wheel, w)));
+  return a;
+}
+
+function drawStrut(wheel: boolean, w: number): PixelArt {
+  const { h } = LEG.strut;
   const a = new PixelArt(w, h + (wheel ? 0 : 4));
   a.rect(0, 0, w - (wheel ? 2 : 6), h, STEEL[2]);
   a.rect(0, 0, Math.floor(w * 0.45), h, GUNMETAL[2]);
@@ -95,7 +109,7 @@ export const legStrutArt = cached<boolean>((wheel) => {
   finish(a);
   a.hline(2, Math.floor(w * 0.45) - 2, 1, GUNMETAL[3]);
   return a;
-});
+}
 
 /** A landing gear wheel. */
 export function gearWheelArt(): PixelArt {
