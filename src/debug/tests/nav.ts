@@ -74,14 +74,28 @@ export default function tests({ game, controls, kit }: TestCtx): Test[] {
   };
   const alt = (p: Part) => p.y + game.origin.y;
   /**
-   * Up on the throttle for `upS` seconds, the throttle shut, then the fall: W held from
-   * `lateS` seconds after the readout says the burn is now, and once the fall's stopped,
-   * the throttle kept by what the readout says to hold. How it met the ground.
+   * Up on the throttle for `upS` seconds, the throttle shut, then the fall: W pressed
+   * `lateS` seconds after the readout says BURN NOW and held till it has stood still a
+   * second. Everything the readout said on the way (numbers apart), and how it met the ground.
    */
-  const hop = (upS: number, lateS: number, guided = true) => {
+  const hop = (upS: number, lateS: number) => {
     const k = lander();
+    const said: string[] = [];
+    let last = '';
+    let climbing = '';
+    const hear = () => {
+      const hud = controls.pilotHud();
+      const line = hud ? burnText(hud, 'W') : null;
+      const text = line ? line.text.replace(/[\d.]+/g, 'N') : '';
+      if (text && text !== last) said.push(line!.text);
+      last = text;
+      return { hud, text: line?.text ?? '' };
+    };
     kit.key('KeyW', true);
-    fly(k.p, upS);
+    fly(k.p, upS, () => {
+      const h = hear();
+      if (h.text) climbing = h.text;
+    });
     kit.key('KeyW', false);
     kit.key('ShiftLeft', true);
     kit.key('KeyS', true);
@@ -89,44 +103,31 @@ export default function tests({ game, controls, kit }: TestCtx): Test[] {
     kit.key('KeyS', false);
     kit.key('ShiftLeft', false);
     let cue = -1;
-    let cueH = 0;
-    let stopped = -1;
+    let pressed = false;
     let down: number | null = null;
     let worst = 0;
-    let said = '';
+    let still = 0;
     let top = 0;
     fly(k.p, 240, (t) => {
-      const hud = controls.pilotHud();
+      const { hud, text } = hear();
       if (!hud) return false;
-      top = Math.max(top, hud.height);
-      const b = hud.burn;
-      const line = burnText(hud);
-      if (cue < 0 && hud.climb < -2 && line && /NOW|FULL THROTTLE/.test(line.text)) {
-        cue = t;
-        cueH = hud.height - k.h0;
-        said = line.text;
+      top = Math.max(top, hud.height - k.h0);
+      // (said while it still climbs: nothing should be)
+      if (hud.climb > 2 && text) climbing = text;
+      if (cue < 0 && /BURN NOW/.test(text)) cue = t;
+      if (!pressed && cue >= 0 && t >= cue + lateS) {
+        pressed = true;
+        kit.key('KeyW', true);
       }
       // (met the ground: its legs on it. How hard is its fall a moment before)
-      if (t > 2 && hud.height < k.h0 + 0.12) {
-        down = worst;
-        return false;
-      }
+      if (down === null && t > 2 && hud.height < k.h0 + 0.12) down = worst;
       worst = hud.height < k.h0 + 1.5 ? Math.max(worst * 0.9, -hud.climb) : 0;
-      if (cue < 0 || t < cue + lateS) return;
-      if (stopped < 0 && hud.climb > -1.5) stopped = hud.height - k.h0;
-      if (!guided || !b) {
-        kit.key('KeyW', stopped < 0);
-        return;
-      }
-      // the throttle the readout asks for, by W and S
-      const want = Math.max(0, Math.min(1, b.need));
-      kit.key('KeyW', hud.throttle < want - 0.02);
-      kit.key('KeyS', hud.throttle > want + 0.02);
+      still = down !== null && Math.hypot(k.p.vx, k.p.vy) < 0.3 ? still + game.stepDt : 0;
+      if (still > 1) return false;
     });
-    kit.key('KeyW', false);
-    kit.key('KeyS', false);
     const hud = controls.pilotHud();
-    return { cue, cueH, stopped, down: down as number | null, said, top, fuel: hud?.fuel ?? 0, tilt: Math.abs(Math.atan2(Math.sin(k.p.bodyAngle - k.a0), Math.cos(k.p.bodyAngle - k.a0))), k };
+    kit.key('KeyW', false);
+    return { cue, said, climbing, down: down as number | null, top, throttle: hud?.throttle ?? 1, fuel: hud?.fuel ?? 0, tilt: Math.abs(Math.atan2(Math.sin(k.p.bodyAngle - k.a0), Math.cos(k.p.bodyAngle - k.a0))), k };
   };
 
   return [
@@ -258,19 +259,23 @@ export default function tests({ game, controls, kit }: TestCtx): Test[] {
       if (!none) return 'on the Lab, which has no planet, M opened the map';
       return true;
     }],
-    ['extra: nav: the landing burn: falling from a hop, the readout counts down to it, and the throttle opened when it says and then held where it says, the craft is set down on its legs at a walking pace, upright, with fuel left; opened two seconds late it hits hard', () => {
-      for (const upS of [3, 6]) {
-        const a = hop(upS, 0);
+    ['extra: nav: the landing burn: nothing is said of it at launch or on the way up; falling, the readout counts down and says BURN NOW, and W held from then is all it takes: the craft is set down on its legs at a walking pace, upright, with fuel left and the throttle shut, the readout never having changed its mind; W a third of a second late still lands it, two seconds late it hits hard', () => {
+      for (const [upS, lateS] of [[3, 0.1], [6, 0.1], [6, 0.3]] as const) {
+        const a = hop(upS, lateS);
+        const how = `after ${upS} s of climbing (to ${a.top.toFixed(0)} m), W held ${lateS} s after the call`;
+        if (a.climbing) return `at launch or still climbing, the readout said “${a.climbing}”`;
         if (a.cue < 0) return `after ${upS} s of climbing (to ${a.top.toFixed(0)} m), the readout never said to burn`;
-        if (a.stopped < 0) return `after ${upS} s of climbing, opened when it said (${a.cueH.toFixed(0)} m up: “${a.said}”), the fall wasn’t stopped`;
-        if (a.stopped < 0.2 || a.stopped > 12) return `after ${upS} s of climbing, opened when it said, the fall stopped ${a.stopped.toFixed(1)} m over the ground (it’s timed for a couple of metres)`;
-        if (a.down === null) return `after ${upS} s of climbing, its fall stopped, it never came down`;
-        if (a.down > 4) return `after ${upS} s of climbing, burnt and throttled as the readout said, it met the ground at ${a.down.toFixed(1)} m/s`;
-        if (a.tilt > 0.5) return `after ${upS} s of climbing, it ended ${((a.tilt * 180) / Math.PI).toFixed(0)}° from upright`;
-        if (!(a.fuel > 1)) return `after ${upS} s of climbing, it landed with ${a.fuel.toFixed(1)} kg of fuel`;
+        if (a.down === null) return `${how}, it never came down (it said: ${a.said.join(' / ')})`;
+        if (a.down > 3.5) return `${how}, it met the ground at ${a.down.toFixed(1)} m/s (it said: ${a.said.join(' / ')})`;
+        if (a.tilt > 0.5) return `${how}, it ended ${((a.tilt * 180) / Math.PI).toFixed(0)}° from upright`;
+        if (!(a.fuel > 1)) return `${how}, it landed with ${a.fuel.toFixed(1)} kg of fuel`;
+        if (a.throttle > 0.02) return `${how}, it stood with the throttle still at ${Math.round(a.throttle * 100)}%`;
+        // a countdown, the call, and to keep holding: nothing taken back, nothing else
+        const odd = a.said.filter((t) => !/^LANDING BURN in|^BURN NOW|^LANDING: keep holding/.test(t));
+        if (odd.length || a.said.length > 4) return `${how}, the readout said ${a.said.length} things: ${a.said.join(' / ')}`;
       }
-      const late = hop(6, 2, false);
-      if (late.down === null || late.down < 8) return `the throttle opened two seconds after it said, it met the ground at ${late.down === null ? 'no speed at all' : `${late.down.toFixed(1)} m/s`} (it should hit hard: the moment matters)`;
+      const late = hop(6, 2);
+      if (late.down === null || late.down < 8) return `W two seconds after the call, it met the ground at ${late.down === null ? 'no speed at all' : `${late.down.toFixed(1)} m/s`} (it should hit hard: the moment matters)`;
       return true;
     }],
     ['extra: nav: lying over for the boost back, where it comes down is said for the fall it will make stood on its tail: the same place whichever way it’s pointed', () => {
@@ -297,16 +302,19 @@ export default function tests({ game, controls, kit }: TestCtx): Test[] {
       const base = { speed: 30, height: 80, climb: -30, throttle: 0, engines: 1, running: 0 };
       const land = { t: 6, speed: 40 };
       const say = (burn: Parameters<typeof burnText>[0]['burn'], more: Partial<typeof base> = {}) => burnText({ ...base, ...more, land, burn })?.text ?? '';
-      if (!/in 2\.5 s/.test(say({ state: 'wait', inS: 2.5, need: 0.6 }))) return `2.5 s to go: “${say({ state: 'wait', inS: 2.5, need: 0.6 })}”`;
-      if (!/BURN NOW/.test(say({ state: 'now', inS: 0, need: 1 }))) return `now: “${say({ state: 'now', inS: 0, need: 1 })}”`;
-      if (!/near 60%/.test(say({ state: 'wait', inS: 1, need: 0.6 }, { throttle: 0.8, running: 1 }))) return `burning early: “${say({ state: 'wait', inS: 1, need: 0.6 }, { throttle: 0.8, running: 1 })}”`;
-      if (!/fuel/.test(say({ state: 'nofuel', inS: 0, need: 2, hit: 30 }))) return `no fuel: “${say({ state: 'nofuel', inS: 0, need: 2, hit: 30 })}”`;
-      if (say({ state: 'wait', inS: 2, need: 0.5 }, { climb: 5 })) return 'climbing, it still talks of a landing burn';
+      if (!/in 2\.5 s/.test(say({ state: 'wait', inS: 2.5, need: 0.6, gap: 50 }))) return `2.5 s to go: “${say({ state: 'wait', inS: 2.5, need: 0.6, gap: 50 })}”`;
+      if (!/BURN NOW/.test(say({ state: 'now', inS: 0, need: 1, gap: 50 }))) return `now: “${say({ state: 'now', inS: 0, need: 1, gap: 50 })}”`;
+      if (!/to 60%/.test(say({ state: 'wait', inS: 1, need: 0.6, gap: 50 }, { throttle: 0.8, running: 1 }))) return `burning early: “${say({ state: 'wait', inS: 1, need: 0.6, gap: 50 }, { throttle: 0.8, running: 1 })}”`;
+      if (!/fuel/.test(say({ state: 'nofuel', inS: 0, need: 2, gap: 50, hit: 30 }))) return `no fuel: “${say({ state: 'nofuel', inS: 0, need: 2, gap: 50, hit: 30 })}”`;
+      if (say({ state: 'wait', inS: 2, need: 0.5, gap: 50 }, { climb: 5 })) return 'climbing, it still talks of a landing burn';
       // (hovering high with the engines on burns the fuel a fall doesn't: it says to let go, and when to burn)
-      const high = say({ state: 'wait', inS: 3.2, need: 0 }, { throttle: 0.4, running: 1, climb: -0.5 });
+      const high = say({ state: 'wait', inS: 3.2, need: 0, gap: 50 }, { throttle: 0.4, running: 1, climb: -0.5 });
       if (!/throttle off/.test(high) || !/3\.2 s/.test(high)) return `hovering high: “${high}”`;
-      if (!/Shift \+ W/.test(burnText({ ...base, land, burn: { state: 'now', inS: 0, need: 1 } }, 'Shift + W')?.text ?? '')) return 'the burn’s call doesn’t name the keys it’s given';
-      if (burnText({ ...base, land: { t: 200, speed: 40 }, burn: { state: 'wait', inS: 190, need: 0 } })) return 'minutes from the ground, it already talks of a landing burn';
+      if (!/hold W/.test(burnText({ ...base, land, burn: { state: 'now', inS: 0, need: 1, gap: 50 } }, 'W')?.text ?? '')) return 'the burn’s call doesn’t name the key it’s given';
+      // (W held through it: the throttle's kept for the pilot, and that's all it says)
+      const kept = burnText({ ...base, throttle: 0.6, running: 1, land, burn: { state: 'wait', inS: 0.4, need: 0.6, gap: 20, auto: true } }, 'W')?.text ?? '';
+      if (!/keep holding W/.test(kept)) return `W held through the burn: “${kept}”`;
+      if (burnText({ ...base, land: { t: 200, speed: 40 }, burn: { state: 'wait', inS: 190, need: 0, gap: 50 } })) return 'minutes from the ground, it already talks of a landing burn';
       const k = lander();
       kit.key('ShiftLeft', true);
       kit.key('KeyW', true);

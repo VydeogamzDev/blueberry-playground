@@ -59,7 +59,7 @@ export function registerRocketry(): void {
   const dec = lazyArt(R.decouplerArt);
   const decShapes = rects(32, 5, [[0, 0, 32, 5]]);
   const decDef = item('decoupler', 'Decoupler',
-    `Build it between a rocket’s stages, its stripes level: weld the stage below to it and the stage above to it, and nothing else across from one to the other. Fired, it lets go of what’s fixed to its top side and throws the two apart. Fuel doesn’t pass it. Flown, a build with decouplers stages itself (its lowest engines first; Enter, or F on the cockpit, drops them and lights the next), or ${STAGE.charAt(0).toLowerCase()}${STAGE.slice(1)} Or press F on it, pulse it, or switch power to it. Any size: drag its handles.`,
+    `Build it between a rocket’s stages, its stripes level: weld the stage below to it and the stage above to it, and nothing else across from one to the other. Fired, it throws the two apart (how hard is in its menu: Set separation force…) and breaks up: nothing of it is left on either stage. Fuel doesn’t pass it. Flown, a build with decouplers stages itself (its lowest engines first; Enter, or F on the cockpit, drops them and lights the next), or ${STAGE.charAt(0).toLowerCase()}${STAGE.slice(1)} Or press F on it, pulse it, or switch power to it. Any size: drag its handles.`,
     dec, (game, def, x, y, opts) => {
       const size = sizeOf(opts.config);
       if (!size) return new Decoupler(game, def, cfg(dec, MAT.metal, decShapes, 8), x, y, opts);

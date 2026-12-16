@@ -182,8 +182,9 @@ export class FuelTank extends Prop implements FuelStore {
 
 // ------------------------------------------------------------------ decoupler
 
-/** How hard (m/s apart) a decoupler throws its halves. */
-const DECOUPLE_KICK = 2.5;
+/** How hard (m/s apart) a decoupler throws its halves, left alone; and what it can be set to (0.5.5: its menu). */
+export const DECOUPLE_KICK = 2.5;
+export const DECOUPLE_KICK_MAX = 30;
 
 /** Every part of these, pushed `dv` m/s along `d` (each by its own mass: no spin). */
 function kickAll(ents: readonly Entity[], d: V2, dv: number): void {
@@ -205,13 +206,16 @@ function massOf(ents: readonly Entity[]): number {
 /**
  * A decoupler: built between a rocket's stages, fuel doesn't pass it (each stage burns
  * its own: see systems/Fuel), and fired (its stage, F, a pulse) it lets go of what's
- * fixed to its top side and throws the halves apart. It stays on the stage below.
+ * fixed to its top side and throws the halves apart, as hard as it's set to (its menu:
+ * Set separation force…), and breaks up (0.5.5: it stayed on the stage below).
  */
 export class Decoupler extends Prop {
   readonly fuelWall = true;
   /** It's a decoupler (see Piloting.autoStage()). */
   readonly decoupler = true;
   fired = false;
+  /** How hard it throws its halves apart (m/s between them, the lighter half's share most of it). */
+  kick = DECOUPLE_KICK;
   /** Power came on to it (a switch, a lever wired to it): it fires at the next step, not inside the wiring's working out. */
   private toFire = false;
 
@@ -264,7 +268,8 @@ export class Decoupler extends Prop {
     if (top.length && !top.some((e) => bottom.includes(e))) {
       const mt = massOf(top);
       const mb = massOf(bottom);
-      const j = DECOUPLE_KICK * Math.min(mt, mb);
+      // (an impulse that parts them at just that speed, each half's share by the other's weight)
+      const j = (this.kick * mt * mb) / Math.max(1, mt + mb);
       kickAll(top, up, j / Math.max(1, mt));
       kickAll(bottom, up, -j / Math.max(1, mb));
     }
@@ -276,6 +281,16 @@ export class Decoupler extends Prop {
     }
     g.sound.play('explosion/small', { gain: 0.35, x: me.x, vary: 0.1 });
     g.sound.play('machine/air_release', { gain: 0.6, x: me.x });
+    // (its work done, it's gone: bits of its ring fly off and nothing of it is left on either stage.
+    // Broken like any other thing it was one plate of debris, lying between the stages)
+    const n = Math.max(8, Math.round(me.w / 3));
+    for (let i = 0; i < n; i++) {
+      const at = me.pixelToWorld(((i + 0.5) / n) * me.w, me.h / 2);
+      const d = me.localDir(((i + 0.5) / n - 0.5) * 2, (Math.random() - 0.5) * 0.6);
+      const sp = 2 + Math.random() * 4;
+      g.particles.emit(PK.Debris, at.x, at.y, { vx: me.vx + d.x * sp, vy: me.vy + d.y * sp, life: 0.9 + Math.random() * 0.6, size: 0.05 + Math.random() * 0.05, color: i % 3 ? 0x8a8f98 : 0xd9a520, gravity: 1, drag: 0.5 });
+    }
+    g.remove(this);
   }
 
   contextActions(): ContextAction[] {
@@ -284,12 +299,26 @@ export class Decoupler extends Prop {
       : [{ label: 'Let go', hint: 'F', action: () => this.activate() }];
   }
 
+  /** Set separation force… (see Controls): how fast it throws its halves apart. */
+  editor(): ValueEditor {
+    return {
+      label: 'Set separation force…',
+      title: 'Set decoupler separation force',
+      fields: [
+        { key: 'kick', label: 'Thrown apart at', unit: 'm/s', min: 0, max: DECOUPLE_KICK_MAX, step: 0.5, get: () => this.kick, set: (v) => (this.kick = Math.max(0, Math.min(DECOUPLE_KICK_MAX, v))) },
+      ],
+      reset: () => (this.kick = DECOUPLE_KICK),
+      alive: () => !this.destroyed,
+    };
+  }
+
   protected serializeExtra(): Record<string, unknown> {
-    return { fired: this.fired };
+    return { fired: this.fired, ...(this.kick !== DECOUPLE_KICK ? { kick: this.kick } : {}) };
   }
 
   protected restoreExtra(x: Record<string, unknown>): void {
     this.fired = !!x.fired;
+    this.kick = typeof x.kick === 'number' && Number.isFinite(x.kick) ? Math.max(0, Math.min(DECOUPLE_KICK_MAX, x.kick)) : DECOUPLE_KICK;
   }
 }
 

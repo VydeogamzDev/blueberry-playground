@@ -122,6 +122,8 @@ export interface PilotInput {
   boost?: boolean;
   /** Held with the throttle (0.5.3: Shift): it goes to full or to none at once, not at T_RATE. */
   full?: boolean;
+  /** With the throttle up key held through a called landing burn: the throttle to go to (see Nav.assist()). */
+  to?: number;
 }
 
 /**
@@ -363,6 +365,8 @@ export interface BuildStats {
 
 /** How fast W and S move the throttle (a share a second). */
 export const T_RATE = 0.6;
+/** With W held through a called landing burn the throttle goes to what's asked this fast (a second: see Nav.assist()). */
+export const ASSIST_RATE = 4;
 /** The fastest (m/s) the autopilot climbs or sinks to the height it holds. */
 const AUTO_CLIMB = 6;
 /** How long (s) a pilot's word holds without being renewed (a guest's arrives every few steps). */
@@ -559,7 +563,11 @@ export class Piloting {
     if (c.auto && (t || r)) c.auto = null;
     // (W on a craft whose engines all wait for stages: the first lights)
     if (t > 0 && !c.auto) this.launch(c);
-    let T = (c.T = input.full && t ? (t > 0 ? 1 : 0) : Math.min(1, Math.max(0, c.T + t * T_RATE * dt)));
+    let T: number;
+    if (input.to !== undefined && t > 0 && c.mine) {
+      const to = Math.min(1, Math.max(0, input.to));
+      T = c.T = to > c.T ? Math.min(to, c.T + ASSIST_RATE * dt) : Math.max(to, c.T - ASSIST_RATE * dt);
+    } else T = c.T = input.full && t ? (t > 0 ? 1 : 0) : Math.min(1, Math.max(0, c.T + t * T_RATE * dt));
     if (c.auto) {
       // autopilot: climb (or sink) toward the height it holds, no faster than AUTO_CLIMB,
       // the throttle eased to make the climb wanted

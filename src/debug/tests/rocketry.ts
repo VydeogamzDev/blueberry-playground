@@ -158,14 +158,60 @@ export default function tests({ game, controls, kit, human }: TestCtx): Test[] {
       if (hud?.stageNext !== 1 || hud.stages !== 2) return `its readout says next stage ${hud?.stageNext} of ${hud?.stages}`;
       tap('Enter');
       if (!dec.fired) return 'Enter didn’t fire the decoupler';
-      if (C.connectionsOf(dec).some((c) => c.a.entity === top || c.b?.entity === top)) return 'the decoupler still holds the top';
-      if (!C.connectionsOf(dec).some((c) => c.a.entity === low || c.b?.entity === low)) return 'the decoupler let go of the stage below it too';
+      // (0.5.5: fired, it breaks up: nothing of it is left on either stage)
+      if (!dec.destroyed || game.entities.includes(dec)) return 'fired, the decoupler is still there (it should break up)';
+      if (game.entities.some((e) => e.def.id === 'debris')) return 'fired, the decoupler left debris between the stages';
       kit.advance(0.1);
       if (!(top.main.vy > 0.3)) return `the top wasn’t thrown off (it goes ${top.main.vy.toFixed(2)} m/s up)`;
       tap('Enter');
       if (!thr.staged) return 'the second Enter didn’t fire the thruster’s stage';
       kit.advance(0.5);
       if (lit(thr) <= 0) return 'staged, on the throttle, the thruster doesn’t push';
+      return true;
+    }],
+    ['extra: rocketry: a decoupler throws its halves apart at the speed it’s set to (its menu: Set separation force…), breaks up, and keeps the setting through a save', () => {
+      const apart = (kick?: number) => {
+        kit.reset();
+        game.setGravity(0);
+        const low = kit.spawn('fuel-tank', 0, 5);
+        const dec = kit.spawn('decoupler', 0, 5.5) as Decoupler;
+        const top = kit.spawn('fuel-tank', 0, 6);
+        kit.advance(0);
+        C.create('weld', low.parts[0], { x: 0, y: 5.4 }, dec.parts[0], { x: 0, y: 5.4 });
+        C.create('weld', dec.parts[0], { x: 0, y: 5.6 }, top.parts[0], { x: 0, y: 5.6 });
+        if (kick !== undefined) {
+          const ed = dec.editor();
+          ed.fields[0].set(kick);
+          const again = loadedCopy();
+          if (again !== kick) return `set to ${kick} m/s, saved and loaded, it's ${again}`;
+        }
+        const d = game.entities.find((e): e is Decoupler => e.def.id === 'decoupler')!;
+        const tanks = game.entities.filter((e) => e.def.id === 'fuel-tank').sort((a, b) => a.parts[0].y - b.parts[0].y);
+        d.activate();
+        kit.advance(0.05);
+        if (!d.destroyed) return 'fired, it didn’t break up';
+        return tanks[1].parts[0].vy - tanks[0].parts[0].vy;
+      };
+      const loadedCopy = () => {
+        const s = saveToString(game);
+        loadFromString(game, s);
+        game.setGravity(0);
+        return game.entities.find((e): e is Decoupler => e.def.id === 'decoupler')?.kick;
+      };
+      const g0 = game.gravity;
+      try {
+        const a = apart();
+        if (typeof a === 'string') return a;
+        if (Math.abs(a - 2.5) > 0.6) return `left alone, its halves part at ${a.toFixed(2)} m/s (2.5)`;
+        const b = apart(12);
+        if (typeof b === 'string') return b;
+        if (Math.abs(b - 12) > 2) return `set to 12 m/s, its halves part at ${b.toFixed(2)} m/s`;
+        const c = apart(0);
+        if (typeof c === 'string') return c;
+        if (Math.abs(c) > 0.5) return `set to none, its halves still part at ${c.toFixed(2)} m/s`;
+      } finally {
+        game.setGravity(g0);
+      }
       return true;
     }],
     ['extra: rocketry: a build with a decoupler stages itself: the lower engines climb, F on the cockpit drops them and lights the upper ones; a decoupler fires on power, and comes any size', () => {
@@ -462,7 +508,7 @@ export default function tests({ game, controls, kit, human }: TestCtx): Test[] {
       if (a.docked || C.connectionsOf(a).length) return 'F didn’t undock them';
       return true;
     }],
-    ['extra: rocketry: saved and loaded, tanks keep their fuel, parts their stages, a fired decoupler stays fired and an open parachute stays open on its lines', () => {
+    ['extra: rocketry: saved and loaded, tanks keep their fuel, parts their stages, a decoupler its stage and an open parachute stays open on its lines', () => {
       kit.reset();
       const tank = kit.spawn('fuel-tank', 0, 0.5) as FuelTank;
       const dec = kit.spawn('decoupler', 2, 0.3) as Decoupler;
@@ -470,7 +516,6 @@ export default function tests({ game, controls, kit, human }: TestCtx): Test[] {
       kit.advance(0.2);
       tank.take(27.5);
       dec.stage = 3;
-      dec.release();
       chute.stage = 2;
       chute.open();
       kit.advance(0.3);
@@ -482,7 +527,7 @@ export default function tests({ game, controls, kit, human }: TestCtx): Test[] {
       const d = game.entities.find((e) => e.def.id === 'decoupler') as Decoupler | undefined;
       const c = game.entities.find((e) => e.def.id === 'parachute') as Parachute | undefined;
       if (!t || Math.abs(t.fuel - 12.5) > 0.01) return `the tank came back with ${t?.fuel} kg`;
-      if (!d || d.stage !== 3 || !d.fired) return `the decoupler came back stage ${d?.stage}, fired ${d?.fired}`;
+      if (!d || d.stage !== 3 || d.fired) return `the decoupler came back stage ${d?.stage}, fired ${d?.fired}`;
       if (!c || c.state !== 'open' || !c.canopy || !C.connectionsOf(c).some((k) => k.kind === 'rope')) return `the parachute came back ${c?.state}, canopy ${!!c?.canopy}`;
       if (c.stage !== 2) return `the parachute came back stage ${c.stage}`;
       return true;

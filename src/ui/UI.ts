@@ -28,6 +28,7 @@ import { XRay } from './XRay';
 import { VitalsPanel } from './VitalsPanel';
 import { MapsPanel } from './MapsPanel';
 import { MapView } from './MapView';
+import { FULL_FROM } from '../systems/Nav';
 import { ArmyPanel } from './ArmyPanel';
 import { MainMenu } from './MainMenu';
 import { Tutorial } from './Tutorial';
@@ -2211,13 +2212,14 @@ export class UI implements UIBridge {
     const k = (id: ActionId) => this.controls.bindings.label(id);
     const shift = /shift/i.test(k('fast')) ? 'Shift' : k('fast');
     const keys = !this.controls.touchMode && !!shift;
-    let burn = hud ? burnText(hud, keys ? `${shift} + ${k('aimUp') || 'W'}` : '') : null;
+    // (W held while a burn is called opens the throttle at once: see Nav.calling)
+    let burn = hud ? burnText(hud, keys ? k('aimUp') || 'W' : '') : null;
     if (hud) {
       // (set down with the throttle still open, it's light on its legs and slides off: said)
       const t = this.game.time;
       if (burn) this.landingAt = t;
-      else if (t - this.landingAt < 5 && t >= this.landingAt && !hud.land && hud.throttle > 0.05 && Math.abs(hud.climb) < 1.5) {
-        burn = { text: keys ? `DOWN: throttle off (${shift} + ${k('aimDown') || 'S'})` : 'DOWN: throttle off', urgent: false };
+      else if (t - this.landingAt < 5 && t >= this.landingAt && !hud.land && (hud.throttle > 0.05 || this.game.nav.auto) && Math.abs(hud.climb) < 1.5) {
+        burn = { text: this.game.nav.auto ? `DOWN: let go of ${keys ? k('aimUp') || 'W' : 'the throttle'}` : keys ? `DOWN: throttle off (${shift} + ${k('aimDown') || 'S'})` : 'DOWN: throttle off', urgent: false };
         this.landingAt = t;
       }
     }
@@ -2416,24 +2418,30 @@ export class UI implements UIBridge {
 export function burnText(hud: PilotHud, jam = ''): { text: string; urgent: boolean } | null {
   const b = hud.burn;
   const land = hud.land;
-  if (!b || !land || land.t > 60) return null;
-  // (its engines running, it's told the throttle to hold all the way down, slow as it gets)
+  // (a burn's only worked out for something on its way down to a landing: see Nav.landing)
+  if (!b || (land && land.t > 60)) return null;
   const on = hud.throttle > 0.05 && hud.running > 0;
-  if (hud.climb > (on ? 0.3 : -2)) return null;
+  if (!on && (!land || hud.climb > -2)) return null;
   const hit = b.hit !== undefined ? ` (hits at about ${Math.round(b.hit)} m/s)` : '';
   if (b.state === 'weak') return null;
-  if (b.state === 'aim') return land.t < 25 ? { text: 'LANDING: point the engines down to stop the fall', urgent: land.t < 8 } : null;
+  const left = land?.t ?? 0;
+  if (b.state === 'aim') return left < 25 ? { text: 'LANDING: point the engines down to stop the fall', urgent: left < 8 } : null;
   if (b.state === 'nofuel') return { text: `LANDING: not enough fuel to stop${hit}`, urgent: true };
   if (b.state === 'late') return { text: `FULL THROTTLE: too late to stop it all${hit}`, urgent: true };
-  // (its engines running: the throttle to hold from here)
+  // (its engines running: full throttle while it's fast, then the throttle to ease to as the
+  // fall is stopped, to the nearest twentieth: the burn was timed by flying just this)
+  // (W held through it, the throttle's kept at that for the pilot: see Nav.assist())
+  if (b.auto) return { text: `LANDING: keep holding${jam ? ` ${jam}` : ' the throttle up'}`, urgent: false };
   if (on) {
-    if (b.state === 'now' || b.need >= 0.97) return { text: 'LANDING: FULL THROTTLE', urgent: true };
-    if (b.need > 0.03) return { text: `LANDING: hold the throttle near ${Math.round(b.need * 100)}%`, urgent: false };
+    const hold = jam ? ` (hold ${jam})` : '';
+    if (b.need >= FULL_FROM) return { text: `LANDING: FULL THROTTLE${hold}`, urgent: true };
+    const pc = Math.round(b.need * 20) * 5;
+    if (pc > 0) return { text: `LANDING: throttle to ${pc}%${b.need > hud.throttle + 0.02 ? hold : ''}`, urgent: false };
     // (high and slow: hovering down burns the fuel that a fall and a late burn don't)
-    return { text: b.state === 'wait' && b.inS > 0.5 ? `LANDING: throttle off, let it fall (burn in ${b.inS.toFixed(1)} s)` : 'LANDING: throttle off, let it fall', urgent: false };
+    return { text: b.state === 'wait' && b.inS > 0.5 && b.gap > 8 ? `LANDING: throttle off, let it fall (burn in ${b.inS.toFixed(1)} s)` : 'LANDING: throttle off', urgent: false };
   }
-  if (b.state === 'now') return { text: `BURN NOW: FULL THROTTLE${jam ? ` (${jam})` : ''}`, urgent: true };
-  return b.inS <= 30 ? { text: `LANDING BURN in ${b.inS.toFixed(1)} s (then full throttle${jam ? `: ${jam}` : ''})`, urgent: b.inS < 3 } : null;
+  if (b.state === 'now') return { text: `BURN NOW: FULL THROTTLE${jam ? ` (hold ${jam})` : ''}`, urgent: true };
+  return b.inS <= 30 ? { text: `LANDING BURN in ${b.inS.toFixed(1)} s${jam ? ` (then hold ${jam})` : ''}`, urgent: b.inS < 3 } : null;
 }
 
 /** A height for the pilot's readout: metres, or kilometres once it's that high. */

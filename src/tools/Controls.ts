@@ -1675,7 +1675,9 @@ export class Controls {
     }
     // a build with engines, selected, is flown (told every step, keys or none: let go of, it's left as it is)
     const fly = this.grab ? [] : this.flown();
-    if (fly.length) this.game.piloting.drive(fly, { x, t: aim, r: turn, fire: this.isHeld('pilotFire'), boost: this.isHeld('boost'), full: this.isHeld('fast') });
+    // (W held through a called landing burn keeps the throttle at what the landing asks: see Nav.assist())
+    const to = fly.length ? this.game.nav.assist(aim > 0, aim < 0, this.isHeld('fast')) : undefined;
+    if (fly.length) this.game.piloting.drive(fly, { x, t: aim, r: turn, fire: this.isHeld('pilotFire'), boost: this.isHeld('boost'), full: this.isHeld('fast'), to });
     // (what's raced and scored for stunts: see systems/Races)
     const car = fly.length ? null : this.vehicles()[0];
     this.game.races.subject = fly.length ? this.game.piloting.mine?.ref ?? null : car && !car.destroyed ? car.parts[0] : null;

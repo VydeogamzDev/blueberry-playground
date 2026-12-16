@@ -4,6 +4,39 @@ Versions are 0.MINOR.PATCH until 1.0: a new MINOR for a release with new things 
 that only fixes. The version is `package.json`'s; the main menu shows it, and the builds copied to Downloads
 carry it in their names (`Blueberry Playground 0.2.0.html`, `Blueberry Playground 0.2.0.exe`).
 
+## 0.5.5 — 2026-12-14
+
+### Changed
+
+- **A fired decoupler is gone.** It stayed on the stage below as a dead plate; now it breaks up in a puff
+  of bits and nothing of it is left on either stage.
+- **A decoupler's force can be set.** Its menu has Set separation force…: how fast it throws the two
+  stages apart, from none (they just come loose) to 30 m/s (2.5 as before). Saved with the build.
+
+## 0.5.4 — 2026-12-14
+
+The landing burn of 0.5.3, put right.
+
+### Fixed
+
+- **The landing burn's readout talked at launch.** A rocket standing on a launch pad with its engines
+  starting was told "LANDING: FULL THROTTLE": the pad wasn't counted as ground, so it looked like a fall.
+  Nothing is said of a landing now until the rocket is falling toward one, and a launch pad or the target
+  under it is what it lands on.
+- **It changed its mind after calling the burn.** "BURN NOW: FULL THROTTLE" was followed at once by "hold
+  the throttle near 55%", then "throttle off, let it fall", then another call: the call was timed one way
+  and the throttle advice worked out another, and the throttle (a second and a half from none to full)
+  couldn't follow either. Both come from one plan now.
+
+### Changed
+
+- **Hold W when it says BURN NOW, and keep holding.** With W held from the call the throttle is kept at
+  what the landing needs: full while the fall is fast, eased off as it stops, a walk down the last metres
+  and shut when the rocket stands. The readout says "LANDING: keep holding W" the whole way and nothing
+  else. The moment still matters: the call allows four tenths of a second, W half a second late lands
+  hard, and two seconds late is a crash. Pressing W early burns as it always did, and wastes the fuel.
+  S, Shift or letting go of W gives the throttle back, and the readout then says what to set it to.
+
 ## 0.5.3 — 2026-12-14
 
 Finding the way in a rocket: a target to fly back to, a map of the planet with the path ahead, a call for
@@ -52,8 +85,7 @@ the landing burn, and landing legs set one by one.
 - Where a craft comes down is worked out for it coasting from now, a rocket turned tail first for the
   fall; a winged craft is taken as holding the way it points. Steering or burning on the way down moves
   it, and the readout follows.
-- The landing burn is timed for W held from the call (the throttle taking its second and a half to open).
-  Shift + W opens it at once and stops higher; the readout then says what to hold.
+- (The landing burn's call and advice were reworked in 0.5.4.)
 
 ## 0.5.2 — 2026-12-03
 

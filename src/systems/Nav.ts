@@ -1,7 +1,7 @@
 import type { Game } from '../world/Game';
 import type { Entity } from '../world/Entity';
 import type { Part } from '../world/Part';
-import { T_RATE, type Craft } from './Piloting';
+import { ASSIST_RATE, type Craft } from './Piloting';
 import { WORLD } from '../engine/constants';
 import { RHO0 } from '../world/Atmosphere';
 import { AROUND } from '../world/Terrain';
@@ -23,22 +23,29 @@ const BURN_MAX = 90;
 /** How often (s of game time) the path's worked out again; and with a landing burn nearly due, when its moment matters. */
 const EVERY = 0.15;
 const EVERY_NEAR = 0.03;
-/** A landing burn is timed to stop this far over the ground (m), and this much more for each m/s it's falling at (a late thumb). */
-const STOP_OVER = 1.5;
-const STOP_PER_SPEED = 0.04;
+/** A landing is made if it meets the ground no faster than this (m/s); met faster than HARD, it's too late to stop it all. */
+const SOFT = 2.5;
+const HARD = 4;
 /** Under this many seconds to go, the burn is now. */
 const NOW_S = 0.08;
 /** A burn is timed for a pilot this slow (s) to open the throttle once it's called. */
-const REACT = 0.25;
+const REACT = 0.4;
 /**
- * The way down under power (see Nav.needOf()): slowed at this share of all the engines can
- * do, so there's some in hand; the last of it eased off over FLARE seconds to touch at
- * TOUCH m/s; and a speed off what it should be put right in SETTLE seconds.
+ * The way down under power (see Nav.needOf()): the speed it should fall at is no more than
+ * can still be stopped at GLIDE of all the engines can do; under HIGH m up, V_DOWN and
+ * RISE m/s more for each metre over that; and the last of it eased off over FLARE seconds
+ * to touch at TOUCH m/s. A speed off that is put right in SETTLE seconds: slowly enough
+ * for a throttle that S only closes at T_RATE to keep up with what's asked.
  */
 const GLIDE = 0.75;
 const FLARE = 0.7;
 const TOUCH = 1.5;
-const SETTLE = 0.5;
+const SETTLE = 1;
+const V_DOWN = 4;
+const HIGH = 8;
+const RISE = 0.8;
+/** The throttle asked for is called full from here up. */
+export const FULL_FROM = 0.9;
 /** The air's push on a craft is worked out for this many ways it could be going (see Nav.airOf()), and under this speed (m/s) not at all (as systems/Aero). */
 const AIR_DIRS = 72;
 const AIR_FROM = 2.5;
@@ -68,10 +75,14 @@ export interface Burn {
   hit?: number;
   /**
    * The throttle (0 to 1 and over) that takes it down from here to touch the ground gently:
-   * none while it's high and slow (let it fall), most of what the engines have on the way
-   * down, eased off over the last few metres.
+   * none while it's high and slow (let it fall), all the engines have while it's fast, eased
+   * off as the fall is stopped to walk the last metres down.
    */
   need: number;
+  /** How far its lowest point is over what it comes down on (m). */
+  gap: number;
+  /** W is held through the burn, and the throttle kept at what the landing asks (see Nav.assist()). */
+  auto?: boolean;
 }
 
 /** A craft's path coasting from here (see Nav.predict()): local positions as they were at `at`. */
@@ -152,6 +163,24 @@ export class Nav {
   target: NavTarget | null = null;
   private pred: Prediction | null = null;
   private predFor: Part | null = null;
+  /**
+   * What's flown is on its way down to a landing: from when it falls at over 2 m/s till it
+   * climbs away again or has stood on the ground a moment. Only then is a landing burn
+   * talked of (0.5.3's first go talked of one on the pad at launch, engines running and
+   * not yet climbing).
+   */
+  landing = false;
+  private stoodAt = -1;
+  /** BURN NOW has been said for this fall: it isn't taken back for a countdown of a fraction of a second. */
+  private called = false;
+  /** The landing asks for more throttle than there is (BURN NOW, FULL THROTTLE): W held from now is held through it (see assist()). */
+  calling = false;
+  /** The throttle the landing asks for now (0 to 1; none once it's down). */
+  asked = 0;
+  /** W is held through a called burn (see assist()). */
+  auto = false;
+  /** Things to come down on that aren't the ground: launch pads and the target, standing still (left, right, top; local). */
+  private decks: { x0: number; x1: number; top: number }[] = [];
 
   constructor(game: Game) {
     this.game = game;
@@ -245,7 +274,51 @@ export class Nav {
   /** The ground's height (local) under local x. */
   private groundAt(x: number, y: number): number {
     const g = this.game;
-    return g.env.world ? g.env.groundAt(x, y) : WORLD.floor;
+    let gy = g.env.world ? g.env.groundAt(x, y) : WORLD.floor;
+    // (a launch pad or the target under it is what it lands on)
+    for (const d of this.decks) if (x >= d.x0 && x <= d.x1 && d.top > gy && d.top <= y + 0.5) gy = d.top;
+    return gy;
+  }
+
+  /**
+   * The pilot's throttle keys, each frame (see Controls.steer()). W held when the landing
+   * burn is called, and for as long as it's held after: the throttle isn't opened W's slow
+   * way but kept at what the landing asks, full while it's fast, eased off as the fall is
+   * stopped, a walk down the last metres, and shut once it stands. So the burn is one
+   * thing to get right: when to press W. S, Shift or letting go gives the throttle back.
+   * Returns the throttle to go to (undefined: the keys work as ever).
+   */
+  assist(up: boolean, down: boolean, shift: boolean): number | undefined {
+    if (!up || down || shift || !this.game.piloting.mine) {
+      this.auto = false;
+      return undefined;
+    }
+    if (!this.auto && this.calling) this.auto = true;
+    return this.auto ? this.asked : undefined;
+  }
+
+  /** Launch pads and the target's thing, where they stand still (see decks): looked for once a path. */
+  private findDecks(c: Craft): void {
+    this.decks.length = 0;
+    const tg = this.target?.e;
+    for (const e of this.game.entities) {
+      if (e.destroyed || (e.def.id !== 'rocket-pad' && e !== tg) || c.ents.includes(e)) continue;
+      let x0 = Infinity;
+      let x1 = -Infinity;
+      let top = -Infinity;
+      let still = true;
+      for (const p of e.parts) {
+        if (p.destroyed) continue;
+        if (Math.hypot(p.vx, p.vy) > 0.5) still = false;
+        for (const [px, py] of [[0, 0], [p.w, 0], [0, p.h], [p.w, p.h]]) {
+          const w = p.pixelToWorld(px, py);
+          x0 = Math.min(x0, w.x);
+          x1 = Math.max(x1, w.x);
+          top = Math.max(top, w.y);
+        }
+      }
+      if (still && x1 > x0 && this.decks.length < 12) this.decks.push({ x0, x1, top });
+    }
   }
 
   /** How far a craft's lowest point is under its reference part's middle (m). */
@@ -347,18 +420,26 @@ export class Nav {
   prediction(fresh = false): Prediction | null {
     const g = this.game;
     const c = g.piloting.mine;
-    if (!c || c.ref.destroyed) return (this.pred = null);
-    const pr = this.pred;
-    const every = pr?.burn && pr.burn.inS < 4 ? EVERY_NEAR : EVERY;
-    if (!fresh && pr && this.predFor === c.ref && pr.ox === g.origin.x && g.time >= pr.at && g.time - pr.at < every) return pr;
-    this.predFor = c.ref;
-    return (this.pred = this.predict(c));
+    if (!c || c.ref.destroyed) {
+      this.landing = this.calling = false;
+      return (this.pred = null);
+    }
+    let pr = this.pred;
+    // (a landing under way is worked out afresh as often as its throttle has to follow it)
+    const every = pr?.burn && (pr.burn.inS < 4 || c.T > 0.05) ? EVERY_NEAR : EVERY;
+    if (fresh || !pr || this.predFor !== c.ref || pr.ox !== g.origin.x || g.time < pr.at || g.time - pr.at >= every) {
+      this.predFor = c.ref;
+      pr = this.pred = this.predict(c);
+    }
+    if (pr.burn) pr.burn.auto = this.auto;
+    return pr;
   }
 
   private predict(c: Craft): Prediction {
     const g = this.game;
     const air = g.air;
     const world = !!g.map.world;
+    this.findDecks(c);
     const b = this.bodyOf(c);
     const p = c.ref;
     const old = this.pred;
@@ -432,7 +513,23 @@ export class Nav {
       }
     }
     pr.n = n;
-    if (pr.land && !resting) pr.burn = this.burnOf(b, pr);
+    // on its way down to a landing? (see landing)
+    const speed = Math.hypot(p.vx, p.vy);
+    const gap = p.y - b.drop - this.groundAt(p.x, p.y);
+    if (p.vy > 12) this.landing = false;
+    else if (p.vy < -2 && pr.land && !resting) this.landing = true;
+    if (speed < 0.6 && gap < 0.6) {
+      if (this.stoodAt < 0 || g.time < this.stoodAt) this.stoodAt = g.time;
+      if (g.time - this.stoodAt > 0.4) this.landing = false;
+    } else this.stoodAt = -1;
+    if (this.landing && pr.land && !resting) pr.burn = this.burnOf(b, pr);
+    const burn = pr.burn;
+    if (!burn || b.T > 0.05 || (burn.state === 'wait' && burn.inS > 0.5)) this.called = false;
+    else if (burn.state === 'now' || burn.state === 'late') this.called = true;
+    else if (burn.state === 'wait' && this.called) pr.burn = { ...burn, state: 'now', inS: 0 };
+    const k = pr.burn;
+    this.asked = !k || k.state === 'aim' || k.state === 'weak' ? 0 : Math.min(1, k.need);
+    this.calling = !!k && this.asked > b.T + 0.02 && (k.state === 'now' || k.state === 'late' || k.need >= FULL_FROM);
     return pr;
   }
 
@@ -470,11 +567,13 @@ export class Nav {
   // ------------------------------------------------------------------ the landing burn
 
   /**
-   * The throttle opened to full from the path's point `i`, its engines kept pointing as they do now, till
-   * it stops falling: how far over the ground that is, less the room a burn is timed to
-   * leave (negative: it isn't stopped in time), and its speed at the ground if it hits.
+   * The landing flown from the path's point `i` as the readout talks it down (see needOf()):
+   * nothing for `wait` seconds (a pilot's a moment starting), then the throttle worked to
+   * what's asked, opened at once when that's full and otherwise moved as W and S move it.
+   * `hit` is how fast it meets the ground (m/s), `ok` that that's gently; `dry` that the
+   * fuel ran out on the way.
    */
-  private burnFrom(b: Body, pr: Prediction, i: number, wait = REACT): { clear: number; hit: number; dry: boolean } {
+  private burnFrom(b: Body, pr: Prediction, i: number, wait = REACT): { ok: boolean; hit: number; dry: boolean } {
     const air = this.game.air;
     let x = pr.xs[i];
     let y = pr.ys[i];
@@ -482,13 +581,21 @@ export class Nav {
     let vy = pr.vys[i];
     let m = b.m;
     let fuel = b.fuel;
-    const room = STOP_OVER + STOP_PER_SPEED * Math.hypot(vx, vy);
+    let T = b.T;
     let dry = false;
     for (let t = 0; t < BURN_MAX; t += DT_BURN) {
       const thin = air.thinness(y);
       const a = this.accel(b, y, vx, vy, thin);
-      // (the throttle opened as W opens it: not all at once, and not the instant it's called)
-      const T = Math.min(1, b.T + T_RATE * Math.max(0, t - wait));
+      const gap = y - b.drop - this.groundAt(x, y);
+      if (gap <= 0.02) return { ok: -vy <= SOFT, hit: Math.max(0, -vy), dry };
+      // (stopped over the ground and going up: it's made, with room to spare)
+      if (vy > 0.5 && t > wait) return { ok: true, hit: 0, dry };
+      if (t >= wait) {
+        const need = this.needOf(-vy, gap, -this.pullAt(y, vx), (b.F / m) * b.dy);
+        // (W held through it: see assist())
+        const to = Math.min(1, need);
+        T = to > T ? Math.min(to, T + ASSIST_RATE * DT_BURN) : Math.max(to, T - ASSIST_RATE * DT_BURN);
+      }
       let push = 0;
       if (fuel > 0) push = (b.F * T) / m;
       else dry = true;
@@ -501,52 +608,37 @@ export class Nav {
         fuel -= used;
         m = Math.max(b.m * 0.05, m - used);
       }
-      const gap = y - b.drop - this.groundAt(x, y);
-      if (gap <= 0) return { clear: -1, hit: Math.hypot(vx, vy), dry };
-      if (vy >= 0) return { clear: gap - room, hit: 0, dry };
     }
-    return { clear: -1, hit: Math.hypot(vx, vy), dry: true };
+    return { ok: false, hit: Math.hypot(vx, vy), dry: true };
   }
 
   /**
-   * The throttle that takes it down to a gentle landing, falling at `v` m/s with `gap` m
-   * under it: the speed it should have at each height is what a steady slowing at GLIDE of
-   * all it can do brings to FLARE seconds' worth above the ground, and from there less and
-   * less, to TOUCH at the ground. Faster than that, more throttle; slower, less (none at
-   * all, high and slow: hovering down burns the fuel a fall doesn't).
+   * The throttle (0 to 1 and over) for a gentle landing, falling at `v` m/s with `gap` m
+   * under it: what holds it to the speed it should have at that height (see GLIDE and its
+   * fellows). Too fast, more; too slow, less, down to none (hovering down burns the fuel a
+   * fall doesn't).
    */
   private needOf(v: number, gap: number, pull: number, lift: number): number {
+    if (lift <= 0.01) return 0;
     const net = Math.max(0, lift - pull);
     const slow = GLIDE * net;
-    const vj = Math.max(TOUCH, slow * FLARE);
-    const gj = (vj - TOUCH) * FLARE;
-    let want: number;
-    let ease: number;
-    if (gap <= gj) {
-      want = TOUCH + gap / FLARE;
-      ease = want / FLARE;
-    } else {
-      want = Math.sqrt(vj * vj + 2 * slow * (gap - gj));
-      ease = slow;
+    const most = Math.sqrt(TOUCH * TOUCH + 2 * slow * gap);
+    const flare = TOUCH + gap / FLARE;
+    const walk = V_DOWN + Math.max(0, gap - HIGH) * RISE;
+    // the speed for this height, and how much of it goes with each metre down
+    let want = most;
+    let per = slow / most;
+    if (flare < want) {
+      want = flare;
+      per = 1 / FLARE;
     }
+    if (walk < want) {
+      want = walk;
+      per = gap > HIGH ? RISE : 0;
+    }
+    // (the slowing that keeps to it at the speed it has, and its speed's error put right)
+    const ease = Math.min(Math.max(0, v) * per, net * 0.95);
     return Math.max(0, Math.min(1.5, (pull + ease + (v - want) / SETTLE) / lift));
-  }
-
-  /**
-   * needOf() for where it will be by the time the throttle can be got there from `T` (W
-   * opens it at T_RATE, and a pilot's a moment starting): said for here and now, the
-   * throttle to hold would always come too late, and a burn called NOW would ask for a third.
-   */
-  private needSoon(T: number, v: number, gap: number, pull: number, lift: number): number {
-    let need = this.needOf(v, gap, pull, lift);
-    for (let k = 0; k < 2; k++) {
-      const lag = Math.max(0, Math.min(1, need) - T) / T_RATE / 2 + (T < 0.05 ? REACT : 0);
-      if (lag <= 0) break;
-      const v1 = v + (pull - T * lift) * lag;
-      const g1 = Math.max(0, gap - ((v + v1) / 2) * lag);
-      need = Math.max(need, this.needOf(v1, g1, pull, lift));
-    }
-    return need;
   }
 
   /** When to open the throttle to land (see Burn), for a path that comes down. */
@@ -558,13 +650,14 @@ export class Nav {
     const pull = -this.pullAt(y0, pr.vxs[0]);
     const gap = Math.max(0, y0 - b.drop - this.groundAt(pr.xs[0], y0));
     const lift = (b.F / b.m) * b.dy;
-    const need = vy0 < 0.5 && lift > 0.01 ? this.needSoon(b.T, -vy0, gap, pull, lift) : 0;
-    if (b.dy < 0.35) return { state: 'aim', inS: 0, need };
-    if (lift < pull * 1.03) return { state: 'weak', inS: 0, need };
-    if (b.fuel <= 0) return { state: 'nofuel', inS: 0, need, hit: pr.land?.speed };
-    // the latest point of its fall a burn still stops it from: looked for coarsely from the
-    // ground back (burning too early, the fuel can run out), then closed in on
-    const ok = (i: number) => this.burnFrom(b, pr, i).clear >= 0;
+    // (climbing: nothing but to let it stop)
+    const need = lift > 0.01 ? (vy0 > 0.5 ? 0 : this.needOf(-vy0, gap, pull, lift)) : 0;
+    if (b.dy < 0.35) return { state: 'aim', inS: 0, need, gap };
+    if (lift < pull * 1.03) return { state: 'weak', inS: 0, need, gap };
+    if (b.fuel <= 0) return { state: 'nofuel', inS: 0, need, gap, hit: pr.land?.speed };
+    // the latest point of its fall a landing can still be made from: looked for coarsely from
+    // the ground back (burning too early, the fuel can run out), then closed in on
+    const ok = (i: number) => this.burnFrom(b, pr, i).ok;
     const STEPS = 24;
     let hi = last;
     let lo = -1;
@@ -578,10 +671,10 @@ export class Nav {
       hi = i;
     }
     if (lo < 0) {
-      // (opened now it may still stop short of the ground, in the room a burn's timed to leave: that's now, not too late)
+      // (started this instant it may still be made, in the moment a call allows a pilot: that's now, not too late)
       const now = this.burnFrom(b, pr, 0, 0);
-      if (now.hit <= 0) return { state: 'now', inS: 0, need };
-      return { state: now.dry ? 'nofuel' : 'late', inS: 0, need, hit: now.hit };
+      if (now.hit <= HARD && !now.dry) return { state: 'now', inS: 0, need, gap };
+      return { state: now.dry ? 'nofuel' : 'late', inS: 0, need, gap, hit: now.hit };
     }
     while (hi - lo > 1) {
       const mid = (lo + hi) >> 1;
@@ -589,6 +682,6 @@ export class Nav {
       else hi = mid;
     }
     const inS = pr.ts[lo];
-    return { state: inS <= NOW_S ? 'now' : 'wait', inS, need };
+    return { state: inS <= NOW_S ? 'now' : 'wait', inS, need, gap };
   }
 }
